@@ -28,6 +28,12 @@
     "vite": "^8.3.0",
     "xlsx": "^0.18.5"
   },
+  "engines": {
+    "node": "22.x"
+  },
+  "overrides": {
+    "jose": "5.10.0"
+  },
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
