@@ -307,6 +307,33 @@ export function decryptPersonalApiKey(
   return plaintext;
 }
 
+export const DEFAULT_GEMINI_TOTAL_TIMEOUT_MS = 42_000;
+export const DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS = 26_000;
+export const DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS = 10_000;
+export const DEFAULT_GEMINI_MAX_ATTEMPTS = 2;
+export const DEFAULT_FIRESTORE_REST_TIMEOUT_MS = 8_000;
+export const GEMINI_TIMEOUT_USER_MESSAGE = 'Gemini phản hồi quá lâu. Vui lòng thử lại sau.';
+
+export interface GeminiExecutionTelemetry {
+  model: string;
+  attempts: number;
+  geminiRequestMs: number;
+  responseParseMs: number;
+  totalMs: number;
+  budgetMs: number;
+  timedOut: boolean;
+}
+
+export interface GeminiRetryBudgetOptions {
+  maxAttempts?: number;
+  totalTimeoutMs?: number;
+  perAttemptTimeoutMs?: number;
+  minRetryRemainingMs?: number;
+  baseBackoffMs?: number;
+  parentSignal?: AbortSignal;
+  onTelemetry?: (telemetry: GeminiExecutionTelemetry) => void;
+}
+
 export function createGeminiClientWithPersonalKey(personalApiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: personalApiKey,
@@ -314,8 +341,30 @@ export function createGeminiClientWithPersonalKey(personalApiKey: string): Googl
       headers: {
         'User-Agent': 'aistudio-build',
       },
+      // Disable hidden SDK multi-retries so the server's bounded budget controller is the single source of truth
+      retryOptions: {
+        attempts: 1,
+      },
     },
   });
+}
+
+export class GeminiRequestTimeoutError extends Error {
+  readonly code = 'GEMINI_REQUEST_TIMEOUT';
+  readonly attemptsUsed: number;
+  readonly elapsedMs: number;
+  readonly budgetMs: number;
+
+  constructor(
+    message = GEMINI_TIMEOUT_USER_MESSAGE,
+    details?: { attemptsUsed?: number; elapsedMs?: number; budgetMs?: number }
+  ) {
+    super(message);
+    this.name = 'GeminiRequestTimeoutError';
+    this.attemptsUsed = details?.attemptsUsed ?? 1;
+    this.elapsedMs = details?.elapsedMs ?? 0;
+    this.budgetMs = details?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS;
+  }
 }
 
 export class GeminiResponseParseError extends Error {
@@ -332,6 +381,51 @@ export class GeminiSafetyBlockedError extends Error {
     super(`Nội dung bị bộ lọc an toàn của Google Gemini chặn (${finishReason}).`);
     this.name = 'GeminiSafetyBlockedError';
     this.finishReason = finishReason;
+  }
+}
+
+export async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = DEFAULT_FIRESTORE_REST_TIMEOUT_MS,
+  parentSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error('REQUEST_ABORTED'));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`FETCH_TIMEOUT_${timeoutMs}MS`));
+  }, Math.max(500, timeoutMs));
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (timedOut) {
+      const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 
@@ -391,6 +485,33 @@ export function parseGeminiJsonResponse<T>(rawText: string): T {
   }
 }
 
+export function isTimeoutOrAbortError(error: unknown): boolean {
+  if (error instanceof GeminiRequestTimeoutError) {
+    return true;
+  }
+  const name = error instanceof Error ? error.name : '';
+  if (
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    name === 'RequestTimeoutError' ||
+    name === 'APIConnectionTimeoutError'
+  ) {
+    return true;
+  }
+  const status = extractUpstreamErrorStatus(error);
+  if (status === 408 || status === 504) {
+    return true;
+  }
+  const lower = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    lower.includes('deadline_exceeded') ||
+    lower.includes('etimedout') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('aborted')
+  );
+}
+
 export function isRetryableGeminiError(error: unknown): boolean {
   if (error instanceof GeminiSafetyBlockedError) {
     return false;
@@ -423,17 +544,16 @@ export function isRetryableGeminiError(error: unknown): boolean {
   }
 
   return (
+    status === 408 ||
     status === 500 ||
     status === 502 ||
     status === 503 ||
     status === 504 ||
+    isTimeoutOrAbortError(error) ||
     lower.includes('unavailable') ||
     lower.includes('internal') ||
     lower.includes('overloaded') ||
     lower.includes('high demand') ||
-    lower.includes('deadline_exceeded') ||
-    lower.includes('timeout') ||
-    lower.includes('etimedout') ||
     lower.includes('econnreset') ||
     lower.includes('socket hang up') ||
     lower.includes('fetch failed') ||
@@ -441,8 +561,64 @@ export function isRetryableGeminiError(error: unknown): boolean {
   );
 }
 
-function delayMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('REQUEST_ABORTED'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('REQUEST_ABORTED'));
+    };
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, ms);
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function normalizeRetryBudgetOptions(
+  input?: number | GeminiRetryBudgetOptions
+): Required<Omit<GeminiRetryBudgetOptions, 'parentSignal' | 'onTelemetry'>> & {
+  parentSignal?: AbortSignal;
+  onTelemetry?: (telemetry: GeminiExecutionTelemetry) => void;
+} {
+  if (typeof input === 'number') {
+    return {
+      maxAttempts: Math.max(1, Math.min(Math.trunc(input), 2)),
+      totalTimeoutMs: DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+      perAttemptTimeoutMs: DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+      minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+      baseBackoffMs: 450,
+    };
+  }
+  const totalTimeoutMs = Math.max(
+    200,
+    Math.min(input?.totalTimeoutMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS, 50_000)
+  );
+  const perAttemptTimeoutMs = Math.max(
+    100,
+    Math.min(input?.perAttemptTimeoutMs ?? DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs)
+  );
+  return {
+    maxAttempts: Math.max(1, Math.min(Math.trunc(input?.maxAttempts ?? DEFAULT_GEMINI_MAX_ATTEMPTS), 2)),
+    totalTimeoutMs,
+    perAttemptTimeoutMs,
+    minRetryRemainingMs: Math.max(
+      0,
+      input?.minRetryRemainingMs ?? Math.min(DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS, Math.floor(totalTimeoutMs * 0.35))
+    ),
+    baseBackoffMs: Math.max(0, Math.min(input?.baseBackoffMs ?? 450, 2_000)),
+    parentSignal: input?.parentSignal,
+    onTelemetry: input?.onTelemetry,
+  };
 }
 
 function assertNotSafetyBlocked(response: GenerateContentResponse): void {
@@ -462,57 +638,266 @@ function assertNotSafetyBlocked(response: GenerateContentResponse): void {
   }
 }
 
+async function executeSingleCancellableGenerateContent(
+  ai: GoogleGenAI,
+  params: GenerateContentParameters,
+  attemptTimeoutMs: number,
+  parentSignal?: AbortSignal
+): Promise<{ response: GenerateContentResponse; attemptMs: number }> {
+  const attemptController = new AbortController();
+  let attemptTimedOut = false;
+  const startedAt = Date.now();
+
+  const onParentAbort = () => {
+    attemptController.abort(parentSignal?.reason ?? new Error('CLIENT_DISCONNECTED'));
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    attemptTimedOut = true;
+    attemptController.abort(
+      new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+        elapsedMs: Date.now() - startedAt,
+        budgetMs: attemptTimeoutMs,
+      })
+    );
+  }, attemptTimeoutMs);
+
+  try {
+    const response = await ai.models.generateContent({
+      ...params,
+      config: {
+        ...params.config,
+        abortSignal: attemptController.signal,
+        httpOptions: {
+          ...params.config?.httpOptions,
+          timeout: attemptTimeoutMs,
+          retryOptions: { attempts: 1 },
+        },
+      },
+    });
+    return { response, attemptMs: Date.now() - startedAt };
+  } catch (error) {
+    if (attemptTimedOut && !parentSignal?.aborted) {
+      throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+        elapsedMs: Date.now() - startedAt,
+        budgetMs: attemptTimeoutMs,
+      });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+}
+
 export async function generateContentWithRetry(
   ai: GoogleGenAI,
   params: GenerateContentParameters,
-  maxAttempts = 3
+  options?: number | GeminiRetryBudgetOptions
 ): Promise<GenerateContentResponse> {
+  const opts = normalizeRetryBudgetOptions(options);
+  const overallStartMs = Date.now();
+  const deadlineMs = overallStartMs + opts.totalTimeoutMs;
+  let geminiRequestMs = 0;
+  let attemptsUsed = 0;
+  let timedOut = false;
   let lastError: unknown;
-  const attempts = Math.max(1, Math.min(maxAttempts, 4));
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      const response = await ai.models.generateContent(params);
-      assertNotSafetyBlocked(response);
-      return response;
-    } catch (error) {
-      lastError = error;
-      if (attempt >= attempts || !isRetryableGeminiError(error)) {
-        throw error;
+
+  try {
+    for (let attempt = 1; attempt <= opts.maxAttempts; attempt++) {
+      if (opts.parentSignal?.aborted) {
+        throw opts.parentSignal.reason ?? new Error('CLIENT_DISCONNECTED');
       }
-      const backoff = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
-      await delayMs(backoff);
+
+      const remainingBeforeAttempt = deadlineMs - Date.now();
+      if (remainingBeforeAttempt <= 50) {
+        timedOut = true;
+        throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+          attemptsUsed,
+          elapsedMs: Date.now() - overallStartMs,
+          budgetMs: opts.totalTimeoutMs,
+        });
+      }
+
+      attemptsUsed = attempt;
+      const attemptTimeoutMs = Math.max(
+        50,
+        Math.min(opts.perAttemptTimeoutMs, remainingBeforeAttempt)
+      );
+      const attemptStartMs = Date.now();
+
+      try {
+        const { response, attemptMs } = await executeSingleCancellableGenerateContent(
+          ai,
+          params,
+          attemptTimeoutMs,
+          opts.parentSignal
+        );
+        geminiRequestMs += attemptMs;
+        assertNotSafetyBlocked(response);
+        return response;
+      } catch (error) {
+        geminiRequestMs += Date.now() - attemptStartMs;
+        lastError = error;
+        if (opts.parentSignal?.aborted) {
+          throw error;
+        }
+
+        const isTimeoutErr = isTimeoutOrAbortError(error);
+        const remainingAfterFailure = deadlineMs - Date.now();
+        const backoff =
+          opts.baseBackoffMs > 0
+            ? opts.baseBackoffMs + Math.floor(Math.random() * 150)
+            : 0;
+        const canRetry =
+          attempt < opts.maxAttempts &&
+          isRetryableGeminiError(error) &&
+          remainingAfterFailure - backoff >= opts.minRetryRemainingMs;
+
+        if (!canRetry) {
+          if (isTimeoutErr || remainingAfterFailure <= 50) {
+            timedOut = true;
+            throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+              attemptsUsed,
+              elapsedMs: Date.now() - overallStartMs,
+              budgetMs: opts.totalTimeoutMs,
+            });
+          }
+          throw error;
+        }
+
+        await delayWithSignal(backoff, opts.parentSignal);
+      }
     }
+
+    throw lastError;
+  } finally {
+    opts.onTelemetry?.({
+      model: String(params.model || GEMINI_MODEL),
+      attempts: attemptsUsed,
+      geminiRequestMs,
+      responseParseMs: 0,
+      totalMs: Date.now() - overallStartMs,
+      budgetMs: opts.totalTimeoutMs,
+      timedOut,
+    });
   }
-  throw lastError;
 }
 
 export async function generateJsonWithRetry<T>(
   ai: GoogleGenAI,
   params: GenerateContentParameters,
   validateFn?: (parsed: T) => boolean,
-  maxAttempts = 3
+  options?: number | GeminiRetryBudgetOptions
 ): Promise<T> {
+  const opts = normalizeRetryBudgetOptions(options);
+  const overallStartMs = Date.now();
+  const deadlineMs = overallStartMs + opts.totalTimeoutMs;
+  let geminiRequestMs = 0;
+  let responseParseMs = 0;
+  let attemptsUsed = 0;
+  let timedOut = false;
   let lastError: unknown;
-  const attempts = Math.max(1, Math.min(maxAttempts, 4));
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      const response = await ai.models.generateContent(params);
-      assertNotSafetyBlocked(response);
-      const parsed = parseGeminiJsonResponse<T>(response.text || '');
-      if (validateFn && !validateFn(parsed)) {
-        throw new GeminiResponseParseError('Phản hồi JSON từ Google Gemini thiếu trường nội dung bắt buộc.');
+
+  try {
+    for (let attempt = 1; attempt <= opts.maxAttempts; attempt++) {
+      if (opts.parentSignal?.aborted) {
+        throw opts.parentSignal.reason ?? new Error('CLIENT_DISCONNECTED');
       }
-      return parsed;
-    } catch (error) {
-      lastError = error;
-      if (attempt >= attempts || !isRetryableGeminiError(error)) {
-        throw error;
+
+      const remainingBeforeAttempt = deadlineMs - Date.now();
+      if (remainingBeforeAttempt <= 50) {
+        timedOut = true;
+        throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+          attemptsUsed,
+          elapsedMs: Date.now() - overallStartMs,
+          budgetMs: opts.totalTimeoutMs,
+        });
       }
-      const backoff = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
-      await delayMs(backoff);
+
+      attemptsUsed = attempt;
+      const attemptTimeoutMs = Math.max(
+        50,
+        Math.min(opts.perAttemptTimeoutMs, remainingBeforeAttempt)
+      );
+      const attemptStartMs = Date.now();
+      let requestAccounted = false;
+
+      try {
+        const { response, attemptMs } = await executeSingleCancellableGenerateContent(
+          ai,
+          params,
+          attemptTimeoutMs,
+          opts.parentSignal
+        );
+        geminiRequestMs += attemptMs;
+        requestAccounted = true;
+
+        const parseStart = Date.now();
+        assertNotSafetyBlocked(response);
+        const parsed = parseGeminiJsonResponse<T>(response.text || '');
+        if (validateFn && !validateFn(parsed)) {
+          throw new GeminiResponseParseError('Phản hồi JSON từ Google Gemini thiếu trường nội dung bắt buộc.');
+        }
+        responseParseMs += Date.now() - parseStart;
+        return parsed;
+      } catch (error) {
+        if (!requestAccounted) {
+          geminiRequestMs += Date.now() - attemptStartMs;
+        }
+        lastError = error;
+        if (opts.parentSignal?.aborted) {
+          throw error;
+        }
+
+        const isTimeoutErr = isTimeoutOrAbortError(error);
+        const remainingAfterFailure = deadlineMs - Date.now();
+        const backoff =
+          opts.baseBackoffMs > 0
+            ? opts.baseBackoffMs + Math.floor(Math.random() * 150)
+            : 0;
+        const canRetry =
+          attempt < opts.maxAttempts &&
+          isRetryableGeminiError(error) &&
+          remainingAfterFailure - backoff >= opts.minRetryRemainingMs;
+
+        if (!canRetry) {
+          if (isTimeoutErr || remainingAfterFailure <= 50) {
+            timedOut = true;
+            throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+              attemptsUsed,
+              elapsedMs: Date.now() - overallStartMs,
+              budgetMs: opts.totalTimeoutMs,
+            });
+          }
+          throw error;
+        }
+
+        await delayWithSignal(backoff, opts.parentSignal);
+      }
     }
+
+    throw lastError;
+  } finally {
+    opts.onTelemetry?.({
+      model: String(params.model || GEMINI_MODEL),
+      attempts: attemptsUsed,
+      geminiRequestMs,
+      responseParseMs,
+      totalMs: Date.now() - overallStartMs,
+      budgetMs: opts.totalTimeoutMs,
+      timedOut,
+    });
   }
-  throw lastError;
 }
 
 export function classifyGeminiApiError(
@@ -523,6 +908,14 @@ export function classifyGeminiApiError(
   code: string;
   message: string;
 } {
+  if (error instanceof GeminiRequestTimeoutError) {
+    return {
+      status: 504,
+      code: 'GEMINI_REQUEST_TIMEOUT',
+      message: GEMINI_TIMEOUT_USER_MESSAGE,
+    };
+  }
+
   if (error instanceof GeminiSafetyBlockedError) {
     return {
       status: 422,
@@ -641,16 +1034,17 @@ export function classifyGeminiApiError(
   }
 
   if (
+    upstreamStatus === 408 ||
     upstreamStatus === 504 ||
+    isTimeoutOrAbortError(error) ||
     lower.includes('deadline_exceeded') ||
     lower.includes('etimedout') ||
     lower.includes('timeout')
   ) {
     return {
       status: 504,
-      code: 'GEMINI_TIMEOUT',
-      message:
-        'Yêu cầu tới Google Gemini API bị quá thời gian chờ. Vui lòng bấm thử lại.',
+      code: 'GEMINI_REQUEST_TIMEOUT',
+      message: GEMINI_TIMEOUT_USER_MESSAGE,
     };
   }
 
@@ -681,7 +1075,8 @@ export function classifyGeminiApiError(
 }
 
 export async function verifyPersonalGeminiApiKeyLive(
-  personalApiKey: string
+  personalApiKey: string,
+  options?: { parentSignal?: AbortSignal; onTelemetry?: (telemetry: GeminiExecutionTelemetry) => void }
 ): Promise<{ valid: boolean; status: number; code: string; message: string }> {
   const formatCheck = validatePersonalGeminiApiKeyFormat(personalApiKey);
   if (!formatCheck.valid) {
@@ -704,7 +1099,15 @@ export async function verifyPersonalGeminiApiKeyLive(
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       },
-      2
+      {
+        maxAttempts: 2,
+        totalTimeoutMs: 20_000,
+        perAttemptTimeoutMs: 12_000,
+        minRetryRemainingMs: 5_000,
+        baseBackoffMs: 350,
+        parentSignal: options?.parentSignal,
+        onTelemetry: options?.onTelemetry,
+      }
     );
     return {
       valid: true,
@@ -837,18 +1240,30 @@ function parseVaultFirestoreDoc(doc: FirestoreRestDoc): StoredVaultRecord | null
 
 export async function getTeacherVaultDocRest(
   uid: string,
-  idToken: string
+  idToken: string,
+  timeoutMs = DEFAULT_FIRESTORE_REST_TIMEOUT_MS
 ): Promise<StoredVaultRecord | null> {
   let resp: Response;
   try {
-    resp = await fetch(getVaultDocumentUrl(uid), {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        Accept: 'application/json',
+    resp = await fetchWithTimeout(
+      getVaultDocumentUrl(uid),
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: 'application/json',
+        },
       },
-    });
-  } catch {
+      timeoutMs
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new VaultStorageError(
+        'Firestore phản hồi chậm khi đọc trạng thái khóa bảo mật. Vui lòng thử lại sau ít giây.',
+        504,
+        'FIRESTORE_TIMEOUT'
+      );
+    }
     throw new VaultStorageError(
       'Lỗi mạng khi máy chủ đọc trạng thái khóa bảo mật từ Firestore.',
       503,
@@ -917,16 +1332,27 @@ export async function upsertTeacherVaultDocRest(
 
   let resp: Response;
   try {
-    resp = await fetch(commitUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
+    resp = await fetchWithTimeout(
+      commitUrl,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(writePayload),
       },
-      body: JSON.stringify(writePayload),
-    });
-  } catch {
+      DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new VaultStorageError(
+        'Firestore phản hồi chậm khi lưu khóa mã hóa. Vui lòng thử lại sau ít giây.',
+        504,
+        'FIRESTORE_TIMEOUT'
+      );
+    }
     throw new VaultStorageError(
       'Lỗi mạng khi máy chủ lưu khóa mã hóa vào Firestore.',
       503,
@@ -942,14 +1368,25 @@ export async function upsertTeacherVaultDocRest(
 export async function deleteTeacherVaultDocRest(uid: string, idToken: string): Promise<void> {
   let resp: Response;
   try {
-    resp = await fetch(getVaultDocumentUrl(uid), {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        Accept: 'application/json',
+    resp = await fetchWithTimeout(
+      getVaultDocumentUrl(uid),
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: 'application/json',
+        },
       },
-    });
-  } catch {
+      DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new VaultStorageError(
+        'Firestore phản hồi chậm khi ngắt kết nối khóa bảo mật. Vui lòng thử lại sau ít giây.',
+        504,
+        'FIRESTORE_TIMEOUT'
+      );
+    }
     throw new VaultStorageError(
       'Lỗi mạng khi máy chủ ngắt kết nối khóa bảo mật trên Firestore.',
       503,

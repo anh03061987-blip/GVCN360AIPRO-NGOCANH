@@ -443,45 +443,29 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
     });
   }, [evidence, pmDraft, pmSalutation, otherStudentsNames]);
 
-  // ========================================================================
-  // AI CALL HANDLERS (STRICTLY SEPARATE ENDPOINTS + ANTI-OVERWRITE GUARD)
-  // ========================================================================
-  const handleRunReportCardAi = async (action: PedagogicalRefineAction) => {
-    if (!selectedStudent || !evidence) return;
-    if (savedReportCard?.status === 'approved_locked') {
-      onToast('Nhận xét đã được duyệt & khóa. Vui lòng bấm "Mở khóa để chỉnh sửa" trước khi dùng AI.');
-      return;
-    }
-    if (action !== 'generate' && !rcDraft.trim()) {
-      onToast('Chưa có bản nháp để điều chỉnh. Hãy bấm "Tạo nhận xét" trước.');
-      return;
-    }
+  const PEDAGOGICAL_CLIENT_TIMEOUT_MS = 54_000;
+  const GEMINI_TIMEOUT_FALLBACK_MESSAGE = 'Gemini phản hồi quá lâu. Vui lòng thử lại sau.';
 
-    setRcAiLoading(action);
+  const postPedagogicalAiRequest = async (
+    endpoint: string,
+    payload: Record<string, unknown>,
+    defaultErrorLabel: string,
+  ): Promise<{ text?: string; notesForTeacher?: string }> => {
+    const headers = await getAuthHeader();
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, PEDAGOGICAL_CLIENT_TIMEOUT_MS);
+
     try {
-      const headers = await getAuthHeader();
-      const resp = await fetch('/api/gemini/pedagogical/report-card', {
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({
-          action,
-          studentName: selectedStudent.fullName,
-          gender: selectedStudent.gender || '',
-          className: classConfig.className,
-          schoolName: classConfig.schoolName,
-          schoolYear: classConfig.schoolYear,
-          semester,
-          lengthMode: rcLengthMode,
-          schoolTemplate: rcSchoolTemplate,
-          maxChars: rcMaxChars,
-          officialAcademic: evidence.officialAcademic,
-          officialConduct: evidence.officialConduct,
-          evidenceItems: evidence.evidenceItems,
-          hasEnoughEvidence: evidence.hasEnoughEvidence,
-          currentDraft: rcDraft,
-          recentOpenings,
-          extraInstruction: rcExtraInstruction,
-        }),
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        signal: controller.signal,
       });
       const rawBody = await resp.text();
       let data: {
@@ -499,8 +483,66 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
         if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
           onOpenGeminiKeySetup?.();
         }
-        throw new Error(data.error || `Không thể tạo nhận xét (HTTP ${resp.status}). Vui lòng thử lại.`);
+        if (
+          data.code === 'GEMINI_REQUEST_TIMEOUT' ||
+          data.code === 'GEMINI_TIMEOUT' ||
+          resp.status === 504 ||
+          resp.status === 408
+        ) {
+          throw new Error(data.error || GEMINI_TIMEOUT_FALLBACK_MESSAGE);
+        }
+        throw new Error(data.error || `${defaultErrorLabel} (HTTP ${resp.status}). Vui lòng thử lại.`);
       }
+      return data;
+    } catch (error) {
+      if (timedOut || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw new Error(GEMINI_TIMEOUT_FALLBACK_MESSAGE);
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  // ========================================================================
+  // AI CALL HANDLERS (STRICTLY SEPARATE ENDPOINTS + ANTI-OVERWRITE GUARD)
+  // ========================================================================
+  const handleRunReportCardAi = async (action: PedagogicalRefineAction) => {
+    if (!selectedStudent || !evidence) return;
+    if (savedReportCard?.status === 'approved_locked') {
+      onToast('Nhận xét đã được duyệt & khóa. Vui lòng bấm "Mở khóa để chỉnh sửa" trước khi dùng AI.');
+      return;
+    }
+    if (action !== 'generate' && !rcDraft.trim()) {
+      onToast('Chưa có bản nháp để điều chỉnh. Hãy bấm "Tạo nhận xét" trước.');
+      return;
+    }
+
+    setRcAiLoading(action);
+    try {
+      const data = await postPedagogicalAiRequest(
+        '/api/gemini/pedagogical/report-card',
+        {
+          action,
+          studentName: selectedStudent.fullName,
+          gender: selectedStudent.gender || '',
+          className: classConfig.className,
+          schoolName: classConfig.schoolName,
+          schoolYear: classConfig.schoolYear,
+          semester,
+          lengthMode: rcLengthMode,
+          schoolTemplate: rcSchoolTemplate,
+          maxChars: rcMaxChars,
+          officialAcademic: evidence.officialAcademic,
+          officialConduct: evidence.officialConduct,
+          evidenceItems: evidence.evidenceItems,
+          hasEnoughEvidence: evidence.hasEnoughEvidence,
+          currentDraft: rcDraft,
+          recentOpenings,
+          extraInstruction: rcExtraInstruction,
+        },
+        'Không thể tạo nhận xét',
+      );
 
       const aiText = (data.text || '').trim();
       const actionMeta = PEDAGOGICAL_REFINE_ACTIONS.find((a) => a.id === action);
@@ -641,11 +683,9 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
 
     setPmAiLoading(action);
     try {
-      const headers = await getAuthHeader();
-      const resp = await fetch('/api/gemini/pedagogical/parent-message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({
+      const data = await postPedagogicalAiRequest(
+        '/api/gemini/pedagogical/parent-message',
+        {
           action,
           studentName: selectedStudent.fullName,
           recipientName: selectedPii?.parentName || '',
@@ -668,26 +708,9 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
                 : '',
           currentDraft: pmDraft,
           extraInstruction: pmExtraInstruction,
-        }),
-      });
-      const rawBody = await resp.text();
-      let data: {
-        text?: string;
-        notesForTeacher?: string;
-        error?: string;
-        code?: string;
-      } = {};
-      try {
-        data = rawBody ? (JSON.parse(rawBody) as typeof data) : {};
-      } catch {
-        data = {};
-      }
-      if (!resp.ok) {
-        if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
-          onOpenGeminiKeySetup?.();
-        }
-        throw new Error(data.error || `Không thể tạo bản nháp tin nhắn (HTTP ${resp.status}). Vui lòng thử lại.`);
-      }
+        },
+        'Không thể tạo bản nháp tin nhắn',
+      );
 
       const aiText = (data.text || '').trim();
       const actionMeta = PEDAGOGICAL_REFINE_ACTIONS.find((a) => a.id === action);
@@ -953,7 +976,6 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
   const handleRunIsolatedScenarioAi = async (mode: 'report_card' | 'parent_message') => {
     setTestAiBusy(true);
     try {
-      const headers = await getAuthHeader();
       const endpoint =
         mode === 'report_card'
           ? '/api/gemini/pedagogical/report-card'
@@ -996,24 +1018,11 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
                 activeScenarioEvidence.teacherObservation.verifiedIncidentNote,
             };
 
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify(payload),
-      });
-      const rawBody = await resp.text();
-      let data: { text?: string; error?: string; code?: string } = {};
-      try {
-        data = rawBody ? (JSON.parse(rawBody) as typeof data) : {};
-      } catch {
-        data = {};
-      }
-      if (!resp.ok) {
-        if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
-          onOpenGeminiKeySetup?.();
-        }
-        throw new Error(data.error || `Không thể chạy thử AI (HTTP ${resp.status}). Vui lòng thử lại.`);
-      }
+      const data = await postPedagogicalAiRequest(
+        endpoint,
+        payload,
+        'Không thể chạy thử AI',
+      );
 
       setTestAiOutput((prev) => ({
         ...prev,

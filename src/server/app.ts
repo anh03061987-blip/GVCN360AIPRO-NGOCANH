@@ -4,13 +4,21 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import {
+  DEFAULT_FIRESTORE_REST_TIMEOUT_MS,
+  DEFAULT_GEMINI_MAX_ATTEMPTS,
+  DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+  DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+  DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
   GEMINI_MODEL,
+  GEMINI_TIMEOUT_USER_MESSAGE,
+  GeminiRequestTimeoutError,
   VaultStorageError,
   buildPublicVaultStatus,
   classifyGeminiApiError,
   createGeminiClientWithPersonalKey,
   deleteTeacherVaultDocRest,
   encryptPersonalApiKey,
+  fetchWithTimeout,
   generateContentWithRetry,
   generateJsonWithRetry,
   getTeacherVaultDocRest,
@@ -24,6 +32,7 @@ import {
   upsertTeacherVaultDocRest,
   validatePersonalGeminiApiKeyFormat,
   verifyPersonalGeminiApiKeyLive,
+  type GeminiExecutionTelemetry,
 } from './geminiKeyVault.js';
 
 dotenv.config();
@@ -32,12 +41,19 @@ const firebaseConfig = loadFirebaseAppletConfig();
 
 const PRIMARY_ADMIN_EMAIL = 'anh03061987@gmail.com';
 const OFFICER_AUTH_DOMAIN = 'officers.gvcn360.app';
+const REQUEST_HARD_BUDGET_MS = 46_000; // Always finish well below Vercel maxDuration: 60s
 
 // Initialize Firebase Admin Auth ONLY for cryptographic ID token verification (requires zero IAM / zero service account)
 const adminApp = getApps().length
   ? getApp()
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAdminAuth(adminApp);
+
+export interface RequestStageTiming {
+  requestStartedAtMs: number;
+  authVerifyMs: number;
+  teacherApprovalMs: number;
+}
 
 export interface AuthenticatedRequest extends Request {
   authUser?: {
@@ -48,6 +64,7 @@ export interface AuthenticatedRequest extends Request {
     token: string;
     decoded: DecodedIdToken;
   };
+  requestTiming?: RequestStageTiming;
 }
 
 function isAllowedCorsOrigin(origin: string, reqHost: string): boolean {
@@ -115,6 +132,73 @@ export function createApiApp(): express.Express {
     });
   });
 
+  function createResponseDisconnectController(res: Response): {
+    signal: AbortSignal;
+    cleanup: () => void;
+  } {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort(new Error('CLIENT_DISCONNECTED'));
+      }
+    };
+    res.on('close', onClose);
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        res.off('close', onClose);
+      },
+    };
+  }
+
+  function computeGeminiBudgetMs(
+    requestStartedAtMs: number,
+    maxBudgetMs = DEFAULT_GEMINI_TOTAL_TIMEOUT_MS
+  ): number {
+    const elapsedMs = Math.max(0, Date.now() - requestStartedAtMs);
+    const remainingMs = REQUEST_HARD_BUDGET_MS - elapsedMs;
+    if (remainingMs < 4_000) {
+      throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+        attemptsUsed: 0,
+        elapsedMs,
+        budgetMs: REQUEST_HARD_BUDGET_MS,
+      });
+    }
+    return Math.min(maxBudgetMs, remainingMs);
+  }
+
+  function logGeminiStageTiming(payload: {
+    route: string;
+    outcome: string;
+    httpStatus: number;
+    model?: string;
+    thinkingLevel?: string;
+    action?: string;
+    lengthMode?: string;
+    evidenceCount?: number;
+    promptChars?: number;
+    systemChars?: number;
+    attempts?: number;
+    budgetMs?: number;
+    authVerifyMs: number;
+    teacherApprovalMs: number;
+    vaultFetchMs: number;
+    vaultDecryptMs: number;
+    geminiRequestMs: number;
+    responseParseMs: number;
+    totalMs: number;
+  }): void {
+    const record = {
+      ...payload,
+      runtime: process.env.VERCEL ? process.env.VERCEL_ENV || 'vercel' : 'node',
+    };
+    if (payload.outcome === 'ok') {
+      console.info('[GEMINI_TIMING]', JSON.stringify(record));
+    } else {
+      console.warn('[GEMINI_TIMING]', JSON.stringify(record));
+    }
+  }
+
   async function checkTeacherApprovedViaFirestoreRest(
     uid: string,
     idToken: string
@@ -125,13 +209,17 @@ export function createApiApp(): express.Express {
       firebaseConfig.projectId
     )}/databases/${dbId}/documents/teacher_access_requests/${safeUid}`;
 
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        Accept: 'application/json',
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: 'application/json',
+        },
       },
-    });
+      DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+    );
 
     if (resp.status === 404) {
       return { approved: false, status: 'unregistered' };
@@ -154,6 +242,7 @@ export function createApiApp(): express.Express {
     res: Response,
     next: NextFunction
   ): Promise<void> {
+    const requestStartedAtMs = Date.now();
     try {
       const authHeader = req.headers.authorization || '';
       if (!authHeader.startsWith('Bearer ')) {
@@ -173,7 +262,9 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const authStartMs = Date.now();
       const decoded = await adminAuth.verifyIdToken(idToken);
+      const authVerifyMs = Date.now() - authStartMs;
       const email = (decoded.email || '').trim().toLowerCase();
       const emailVerified = decoded.email_verified === true;
 
@@ -196,8 +287,11 @@ export function createApiApp(): express.Express {
       }
 
       const isPrimaryAdmin = email === PRIMARY_ADMIN_EMAIL;
+      let teacherApprovalMs = 0;
       if (!isPrimaryAdmin) {
+        const approvalStartMs = Date.now();
         const approval = await checkTeacherApprovedViaFirestoreRest(decoded.uid, idToken);
+        teacherApprovalMs = Date.now() - approvalStartMs;
         if (!approval.approved) {
           res.status(403).json({
             error: 'Tài khoản của bạn đang chờ quản trị viên phê duyệt quyền Giáo viên.',
@@ -216,6 +310,11 @@ export function createApiApp(): express.Express {
         token: idToken,
         decoded,
       };
+      req.requestTiming = {
+        requestStartedAtMs,
+        authVerifyMs,
+        teacherApprovalMs,
+      };
       next();
     } catch (error) {
       const fbCode =
@@ -223,6 +322,7 @@ export function createApiApp(): express.Express {
           ? String((error as { code?: unknown }).code || '')
           : '';
       const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
+      const errName = error instanceof Error ? error.name : '';
 
       console.error('Auth verification failed:', fbCode || sanitizeForLog(error));
 
@@ -235,6 +335,8 @@ export function createApiApp(): express.Express {
       }
 
       if (
+        errName === 'TimeoutError' ||
+        rawMsg.includes('timed out') ||
         rawMsg.includes('enotfound') ||
         rawMsg.includes('etimedout') ||
         rawMsg.includes('econnreset') ||
@@ -262,11 +364,26 @@ export function createApiApp(): express.Express {
   async function resolveTeacherGeminiClient(
     authUser: NonNullable<AuthenticatedRequest['authUser']>
   ): Promise<
-    | { ok: true; ai: GoogleGenAI; maskedHint: string }
-    | { ok: false; status: number; code: string; error: string }
+    | {
+        ok: true;
+        ai: GoogleGenAI;
+        maskedHint: string;
+        timing: { vaultFetchMs: number; vaultDecryptMs: number };
+      }
+    | {
+        ok: false;
+        status: number;
+        code: string;
+        error: string;
+        timing: { vaultFetchMs: number; vaultDecryptMs: number };
+      }
   > {
+    let vaultFetchMs = 0;
+    let vaultDecryptMs = 0;
     try {
+      const fetchStartMs = Date.now();
       const vaultDoc = await getTeacherVaultDocRest(authUser.uid, authUser.token);
+      vaultFetchMs = Date.now() - fetchStartMs;
       if (!vaultDoc) {
         return {
           ok: false,
@@ -274,18 +391,22 @@ export function createApiApp(): express.Express {
           code: 'GEMINI_KEY_NOT_CONNECTED',
           error:
             'Bạn chưa kết nối Gemini API key cá nhân. Các chức năng quản lý lớp vẫn hoạt động bình thường; hãy mở mục "Kết nối Gemini AI cá nhân" để kích hoạt trợ lý AI.',
+          timing: { vaultFetchMs, vaultDecryptMs },
         };
       }
 
+      const decryptStartMs = Date.now();
       const resolvedKey = await resolveAndMigrateTeacherApiKey(
         authUser.uid,
         authUser.token,
         vaultDoc
       );
+      vaultDecryptMs = Date.now() - decryptStartMs;
       return {
         ok: true,
         ai: createGeminiClientWithPersonalKey(resolvedKey.apiKey),
         maskedHint: resolvedKey.record.maskedHint,
+        timing: { vaultFetchMs, vaultDecryptMs },
       };
     } catch (err) {
       if (err instanceof VaultStorageError) {
@@ -294,6 +415,7 @@ export function createApiApp(): express.Express {
           status: err.httpStatus,
           code: err.code,
           error: err.message,
+          timing: { vaultFetchMs, vaultDecryptMs },
         };
       }
       const message =
@@ -305,6 +427,7 @@ export function createApiApp(): express.Express {
         status: 428,
         code: 'GEMINI_KEY_RECONNECT_REQUIRED',
         error: message,
+        timing: { vaultFetchMs, vaultDecryptMs },
       };
     }
   }
@@ -369,13 +492,25 @@ export function createApiApp(): express.Express {
     '/api/teacher/gemini-key/test',
     requireApprovedTeacher,
     async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+
       try {
         const authUser = req.authUser!;
         const { apiKey, useSaved } = (req.body || {}) as { apiKey?: string; useSaved?: boolean };
 
         let keyToTest = '';
         if (useSaved === true && (!apiKey || !apiKey.trim())) {
+          const fetchStartMs = Date.now();
           const vaultDoc = await getTeacherVaultDocRest(authUser.uid, authUser.token);
+          vaultFetchMs = Date.now() - fetchStartMs;
           if (!vaultDoc) {
             res.status(400).json({
               ok: false,
@@ -385,11 +520,13 @@ export function createApiApp(): express.Express {
             });
             return;
           }
+          const decryptStartMs = Date.now();
           const resolvedKey = await resolveAndMigrateTeacherApiKey(
             authUser.uid,
             authUser.token,
             vaultDoc
           );
+          vaultDecryptMs = Date.now() - decryptStartMs;
           keyToTest = resolvedKey.apiKey;
         } else {
           const formatCheck = validatePersonalGeminiApiKeyFormat(apiKey);
@@ -405,42 +542,74 @@ export function createApiApp(): express.Express {
           keyToTest = formatCheck.cleaned;
         }
 
-        const result = await verifyPersonalGeminiApiKeyLive(keyToTest);
+        const result = await verifyPersonalGeminiApiKeyLive(keyToTest, {
+          parentSignal: disconnect.signal,
+          onTelemetry: (t) => {
+            telemetryRef.current = t;
+          },
+        });
+        logGeminiStageTiming({
+          route: '/api/teacher/gemini-key/test',
+          outcome: result.valid ? 'ok' : result.code,
+          httpStatus: result.status,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          attempts: telemetryRef.current?.attempts ?? 1,
+          budgetMs: telemetryRef.current?.budgetMs ?? 20_000,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
+
         if (!result.valid) {
-          res.status(result.status).json({
-            ok: false,
-            valid: false,
-            code: result.code,
-            error: result.message,
-          });
+          if (!res.headersSent) {
+            res.status(result.status).json({
+              ok: false,
+              valid: false,
+              code: result.code,
+              error: result.message,
+            });
+          }
           return;
         }
 
-        res.json({
-          ok: true,
-          valid: true,
-          code: 'OK',
-          message: result.message,
-          maskedHint: maskApiKeyHint(keyToTest),
-        });
+        if (!res.headersSent) {
+          res.json({
+            ok: true,
+            valid: true,
+            code: 'OK',
+            message: result.message,
+            maskedHint: maskApiKeyHint(keyToTest),
+          });
+        }
       } catch (error) {
         if (error instanceof VaultStorageError) {
           console.error('Gemini key test storage error:', error.code);
-          res.status(error.httpStatus).json({
-            ok: false,
-            valid: false,
-            code: error.code,
-            error: error.message,
-          });
+          if (!res.headersSent) {
+            res.status(error.httpStatus).json({
+              ok: false,
+              valid: false,
+              code: error.code,
+              error: error.message,
+            });
+          }
           return;
         }
         console.error('Gemini key test error:', sanitizeForLog(error));
-        res.status(500).json({
-          ok: false,
-          valid: false,
-          code: 'TEST_FAILED',
-          error: 'Lỗi máy chủ khi kiểm tra kết nối Gemini API key. Vui lòng thử lại.',
-        });
+        if (!res.headersSent) {
+          res.status(500).json({
+            ok: false,
+            valid: false,
+            code: 'TEST_FAILED',
+            error: 'Lỗi máy chủ khi kiểm tra kết nối Gemini API key. Vui lòng thử lại.',
+          });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
@@ -1222,9 +1391,34 @@ export function createApiApp(): express.Express {
   // SERVER-SIDE GEMINI API ROUTES (GVCN 360 AI PRO — Per-Teacher Personal Key Only)
   // ============================================================================
   app.post('/api/gemini/analyze', requireApprovedTeacher, async (req: AuthenticatedRequest, res) => {
+    const timing = req.requestTiming ?? {
+      requestStartedAtMs: Date.now(),
+      authVerifyMs: 0,
+      teacherApprovalMs: 0,
+    };
+    const disconnect = createResponseDisconnectController(res);
+    let vaultFetchMs = 0;
+    let vaultDecryptMs = 0;
+    const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+    let promptChars = 0;
+
     try {
       const resolved = await resolveTeacherGeminiClient(req.authUser!);
+      vaultFetchMs = resolved.timing.vaultFetchMs;
+      vaultDecryptMs = resolved.timing.vaultDecryptMs;
       if (!resolved.ok) {
+        logGeminiStageTiming({
+          route: '/api/gemini/analyze',
+          outcome: resolved.code,
+          httpStatus: resolved.status,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: 0,
+          responseParseMs: 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
         res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
         return;
       }
@@ -1234,22 +1428,78 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: 'Thiếu nội dung dữ liệu đầu vào để phân tích.' });
         return;
       }
+      promptChars = prompt.length;
 
-      const response = await generateContentWithRetry(resolved.ai, {
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            'Bạn là chuyên gia tư vấn sư phạm cho Giáo viên Chủ nhiệm THPT tại Việt Nam. Chỉ phân tích dựa trên dữ liệu đã xác nhận được cung cấp, tuyệt đối không bịa thêm số liệu và không tự ý kết luận xếp loại rèn luyện thay giáo viên.',
+      const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
+      const response = await generateContentWithRetry(
+        resolved.ai,
+        {
+          model: GEMINI_MODEL,
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              'Bạn là chuyên gia tư vấn sư phạm cho Giáo viên Chủ nhiệm THPT tại Việt Nam. Chỉ phân tích dựa trên dữ liệu đã xác nhận được cung cấp, tuyệt đối không bịa thêm số liệu và không tự ý kết luận xếp loại rèn luyện thay giáo viên.',
+          },
         },
+        {
+          maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+          totalTimeoutMs,
+          perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+          minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+          parentSignal: disconnect.signal,
+          onTelemetry: (t) => {
+            telemetryRef.current = t;
+          },
+        }
+      );
+
+      logGeminiStageTiming({
+        route: '/api/gemini/analyze',
+        outcome: 'ok',
+        httpStatus: 200,
+        model: telemetryRef.current?.model ?? GEMINI_MODEL,
+        thinkingLevel: 'LOW',
+        promptChars,
+        attempts: telemetryRef.current?.attempts ?? 1,
+        budgetMs: telemetryRef.current?.budgetMs ?? totalTimeoutMs,
+        authVerifyMs: timing.authVerifyMs,
+        teacherApprovalMs: timing.teacherApprovalMs,
+        vaultFetchMs,
+        vaultDecryptMs,
+        geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+        responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+        totalMs: Date.now() - timing.requestStartedAtMs,
       });
 
-      res.json({ text: response.text || '' });
+      if (!res.headersSent) {
+        res.json({ text: response.text || '' });
+      }
     } catch (error) {
       const classified = classifyGeminiApiError(error, 'generate');
+      logGeminiStageTiming({
+        route: '/api/gemini/analyze',
+        outcome: classified.code,
+        httpStatus: classified.status,
+        model: telemetryRef.current?.model ?? GEMINI_MODEL,
+        thinkingLevel: 'LOW',
+        promptChars,
+        attempts: telemetryRef.current?.attempts ?? 0,
+        budgetMs: telemetryRef.current?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+        authVerifyMs: timing.authVerifyMs,
+        teacherApprovalMs: timing.teacherApprovalMs,
+        vaultFetchMs,
+        vaultDecryptMs,
+        geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+        responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+        totalMs: Date.now() - timing.requestStartedAtMs,
+      });
       console.error('Gemini analyze error:', classified.code, sanitizeForLog(error));
-      res.status(classified.status).json({ error: classified.message, code: classified.code });
+      if (!res.headersSent) {
+        res.status(classified.status).json({ error: classified.message, code: classified.code });
+      }
+    } finally {
+      disconnect.cleanup();
     }
   });
 
@@ -1257,9 +1507,34 @@ export function createApiApp(): express.Express {
     '/api/gemini/subject-analyze',
     requireApprovedTeacher,
     async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+      let promptChars = 0;
+
       try {
         const resolved = await resolveTeacherGeminiClient(req.authUser!);
+        vaultFetchMs = resolved.timing.vaultFetchMs;
+        vaultDecryptMs = resolved.timing.vaultDecryptMs;
         if (!resolved.ok) {
+          logGeminiStageTiming({
+            route: '/api/gemini/subject-analyze',
+            outcome: resolved.code,
+            httpStatus: resolved.status,
+            authVerifyMs: timing.authVerifyMs,
+            teacherApprovalMs: timing.teacherApprovalMs,
+            vaultFetchMs,
+            vaultDecryptMs,
+            geminiRequestMs: 0,
+            responseParseMs: 0,
+            totalMs: Date.now() - timing.requestStartedAtMs,
+          });
           res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
           return;
         }
@@ -1269,22 +1544,78 @@ export function createApiApp(): express.Express {
           res.status(400).json({ error: 'Thiếu dữ liệu bộ môn để phân tích.' });
           return;
         }
+        promptChars = prompt.length;
 
-        const response = await generateContentWithRetry(resolved.ai, {
-          model: GEMINI_MODEL,
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction:
-              'Bạn là trợ lý chuyên môn hỗ trợ giáo viên bộ môn THPT. Dựa trên bản đồ kiến thức, kết quả kiểm tra nhanh và sổ tay lỗi sai thực tế, hãy đề xuất phương án phụ đạo theo nhóm kỹ năng cụ thể, ngắn gọn, dễ áp dụng.',
+        const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
+        const response = await generateContentWithRetry(
+          resolved.ai,
+          {
+            model: GEMINI_MODEL,
+            contents: prompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              systemInstruction:
+                'Bạn là trợ lý chuyên môn hỗ trợ giáo viên bộ môn THPT. Dựa trên bản đồ kiến thức, kết quả kiểm tra nhanh và sổ tay lỗi sai thực tế, hãy đề xuất phương án phụ đạo theo nhóm kỹ năng cụ thể, ngắn gọn, dễ áp dụng.',
+            },
           },
+          {
+            maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+            totalTimeoutMs,
+            perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+            minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+            parentSignal: disconnect.signal,
+            onTelemetry: (t) => {
+              telemetryRef.current = t;
+            },
+          }
+        );
+
+        logGeminiStageTiming({
+          route: '/api/gemini/subject-analyze',
+          outcome: 'ok',
+          httpStatus: 200,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          promptChars,
+          attempts: telemetryRef.current?.attempts ?? 1,
+          budgetMs: telemetryRef.current?.budgetMs ?? totalTimeoutMs,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
         });
 
-        res.json({ text: response.text || '' });
+        if (!res.headersSent) {
+          res.json({ text: response.text || '' });
+        }
       } catch (error) {
         const classified = classifyGeminiApiError(error, 'generate');
+        logGeminiStageTiming({
+          route: '/api/gemini/subject-analyze',
+          outcome: classified.code,
+          httpStatus: classified.status,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          promptChars,
+          attempts: telemetryRef.current?.attempts ?? 0,
+          budgetMs: telemetryRef.current?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
         console.error('Gemini subject-analyze error:', classified.code, sanitizeForLog(error));
-        res.status(classified.status).json({ error: classified.message, code: classified.code });
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message, code: classified.code });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
@@ -1293,9 +1624,34 @@ export function createApiApp(): express.Express {
     '/api/gemini/parent-comm',
     requireApprovedTeacher,
     async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+      let promptChars = 0;
+
       try {
         const resolved = await resolveTeacherGeminiClient(req.authUser!);
+        vaultFetchMs = resolved.timing.vaultFetchMs;
+        vaultDecryptMs = resolved.timing.vaultDecryptMs;
         if (!resolved.ok) {
+          logGeminiStageTiming({
+            route: '/api/gemini/parent-comm',
+            outcome: resolved.code,
+            httpStatus: resolved.status,
+            authVerifyMs: timing.authVerifyMs,
+            teacherApprovalMs: timing.teacherApprovalMs,
+            vaultFetchMs,
+            vaultDecryptMs,
+            geminiRequestMs: 0,
+            responseParseMs: 0,
+            totalMs: Date.now() - timing.requestStartedAtMs,
+          });
           res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
           return;
         }
@@ -1305,7 +1661,9 @@ export function createApiApp(): express.Express {
           res.status(400).json({ error: 'Thiếu thông tin học sinh để soạn thảo.' });
           return;
         }
+        promptChars = prompt.length;
 
+        const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ message?: string; reportCardDraft?: string }>(
           resolved.ai,
           {
@@ -1332,17 +1690,68 @@ export function createApiApp(): express.Express {
               },
             },
           },
-          (data) => Boolean(data && (String(data.message || '').trim() || String(data.reportCardDraft || '').trim()))
+          (data) => Boolean(data && (String(data.message || '').trim() || String(data.reportCardDraft || '').trim())),
+          {
+            maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+            totalTimeoutMs,
+            perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+            minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+            parentSignal: disconnect.signal,
+            onTelemetry: (t) => {
+              telemetryRef.current = t;
+            },
+          }
         );
 
-        res.json({
-          message: String(parsed.message || '').trim(),
-          reportCardDraft: String(parsed.reportCardDraft || '').trim(),
+        logGeminiStageTiming({
+          route: '/api/gemini/parent-comm',
+          outcome: 'ok',
+          httpStatus: 200,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          promptChars,
+          attempts: telemetryRef.current?.attempts ?? 1,
+          budgetMs: telemetryRef.current?.budgetMs ?? totalTimeoutMs,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
         });
+
+        if (!res.headersSent) {
+          res.json({
+            message: String(parsed.message || '').trim(),
+            reportCardDraft: String(parsed.reportCardDraft || '').trim(),
+          });
+        }
       } catch (error) {
         const classified = classifyGeminiApiError(error, 'generate');
+        logGeminiStageTiming({
+          route: '/api/gemini/parent-comm',
+          outcome: classified.code,
+          httpStatus: classified.status,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          promptChars,
+          attempts: telemetryRef.current?.attempts ?? 0,
+          budgetMs: telemetryRef.current?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
         console.error('Gemini parent-comm error:', classified.code, sanitizeForLog(error));
-        res.status(classified.status).json({ error: classified.message, code: classified.code });
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message, code: classified.code });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
@@ -1401,9 +1810,37 @@ export function createApiApp(): express.Express {
     '/api/gemini/pedagogical/report-card',
     requireApprovedTeacher,
     async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+      let action = 'generate';
+      let lengthMode: 'short' | 'standard' | 'detailed' = 'standard';
+      let evidenceCount = 0;
+      let promptChars = 0;
+
       try {
         const resolved = await resolveTeacherGeminiClient(req.authUser!);
+        vaultFetchMs = resolved.timing.vaultFetchMs;
+        vaultDecryptMs = resolved.timing.vaultDecryptMs;
         if (!resolved.ok) {
+          logGeminiStageTiming({
+            route: '/api/gemini/pedagogical/report-card',
+            outcome: resolved.code,
+            httpStatus: resolved.status,
+            authVerifyMs: timing.authVerifyMs,
+            teacherApprovalMs: timing.teacherApprovalMs,
+            vaultFetchMs,
+            vaultDecryptMs,
+            geminiRequestMs: 0,
+            responseParseMs: 0,
+            totalMs: Date.now() - timing.requestStartedAtMs,
+          });
           res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
           return;
         }
@@ -1434,11 +1871,11 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const action =
+        action =
           typeof body.action === 'string' && PEDAGOGICAL_ACTION_INSTRUCTIONS[body.action]
             ? body.action
             : 'generate';
-        const lengthMode =
+        lengthMode =
           body.lengthMode === 'short' || body.lengthMode === 'detailed'
             ? body.lengthMode
             : 'standard';
@@ -1458,6 +1895,7 @@ export function createApiApp(): express.Express {
               .map((item) => sanitizePedagogicalInput(item, 400))
               .filter(Boolean)
           : [];
+        evidenceCount = evidenceList.length;
         const recentOpenings = Array.isArray(body.recentOpenings)
           ? body.recentOpenings
               .slice(0, 10)
@@ -1489,7 +1927,9 @@ export function createApiApp(): express.Express {
         ]
           .filter(Boolean)
           .join('\n\n');
+        promptChars = userPrompt.length;
 
+        const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ text?: string; notesForTeacher?: string }>(
           resolved.ai,
           {
@@ -1517,17 +1957,76 @@ export function createApiApp(): express.Express {
               },
             },
           },
-          (data) => Boolean(data && String(data.text || '').trim().length > 0)
+          (data) => Boolean(data && String(data.text || '').trim().length > 0),
+          {
+            maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+            totalTimeoutMs,
+            perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+            minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+            parentSignal: disconnect.signal,
+            onTelemetry: (t) => {
+              telemetryRef.current = t;
+            },
+          }
         );
 
-        res.json({
-          text: String(parsed.text || '').trim(),
-          notesForTeacher: String(parsed.notesForTeacher || '').trim(),
+        logGeminiStageTiming({
+          route: '/api/gemini/pedagogical/report-card',
+          outcome: 'ok',
+          httpStatus: 200,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          action,
+          lengthMode,
+          evidenceCount,
+          promptChars,
+          systemChars: REPORT_CARD_SYSTEM_INSTRUCTION.length,
+          attempts: telemetryRef.current?.attempts ?? 1,
+          budgetMs: telemetryRef.current?.budgetMs ?? totalTimeoutMs,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
         });
+
+        if (!res.headersSent) {
+          res.json({
+            text: String(parsed.text || '').trim(),
+            notesForTeacher: String(parsed.notesForTeacher || '').trim(),
+          });
+        }
       } catch (error) {
         const classified = classifyGeminiApiError(error, 'generate');
+        logGeminiStageTiming({
+          route: '/api/gemini/pedagogical/report-card',
+          outcome: classified.code,
+          httpStatus: classified.status,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          action,
+          lengthMode,
+          evidenceCount,
+          promptChars,
+          systemChars: REPORT_CARD_SYSTEM_INSTRUCTION.length,
+          attempts: telemetryRef.current?.attempts ?? 0,
+          budgetMs: telemetryRef.current?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
         console.error('Gemini pedagogical/report-card error:', classified.code, sanitizeForLog(error));
-        res.status(classified.status).json({ error: classified.message, code: classified.code });
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message, code: classified.code });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
@@ -1536,9 +2035,36 @@ export function createApiApp(): express.Express {
     '/api/gemini/pedagogical/parent-message',
     requireApprovedTeacher,
     async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+      let action = 'generate';
+      let evidenceCount = 0;
+      let promptChars = 0;
+
       try {
         const resolved = await resolveTeacherGeminiClient(req.authUser!);
+        vaultFetchMs = resolved.timing.vaultFetchMs;
+        vaultDecryptMs = resolved.timing.vaultDecryptMs;
         if (!resolved.ok) {
+          logGeminiStageTiming({
+            route: '/api/gemini/pedagogical/parent-message',
+            outcome: resolved.code,
+            httpStatus: resolved.status,
+            authVerifyMs: timing.authVerifyMs,
+            teacherApprovalMs: timing.teacherApprovalMs,
+            vaultFetchMs,
+            vaultDecryptMs,
+            geminiRequestMs: 0,
+            responseParseMs: 0,
+            totalMs: Date.now() - timing.requestStartedAtMs,
+          });
           res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
           return;
         }
@@ -1571,7 +2097,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const action =
+        action =
           typeof body.action === 'string' && PEDAGOGICAL_ACTION_INSTRUCTIONS[body.action]
             ? body.action
             : 'generate';
@@ -1589,6 +2115,7 @@ export function createApiApp(): express.Express {
               .map((item) => sanitizePedagogicalInput(item, 400))
               .filter(Boolean)
           : [];
+        evidenceCount = evidenceList.length;
 
         const userPrompt = [
           `YÊU CẦU THAO TÁC: ${PEDAGOGICAL_ACTION_INSTRUCTIONS[action]}`,
@@ -1622,7 +2149,9 @@ export function createApiApp(): express.Express {
         ]
           .filter(Boolean)
           .join('\n\n');
+        promptChars = userPrompt.length;
 
+        const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ text?: string; notesForTeacher?: string }>(
           resolved.ai,
           {
@@ -1650,17 +2179,74 @@ export function createApiApp(): express.Express {
               },
             },
           },
-          (data) => Boolean(data && String(data.text || '').trim().length > 0)
+          (data) => Boolean(data && String(data.text || '').trim().length > 0),
+          {
+            maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+            totalTimeoutMs,
+            perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+            minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+            parentSignal: disconnect.signal,
+            onTelemetry: (t) => {
+              telemetryRef.current = t;
+            },
+          }
         );
 
-        res.json({
-          text: String(parsed.text || '').trim(),
-          notesForTeacher: String(parsed.notesForTeacher || '').trim(),
+        logGeminiStageTiming({
+          route: '/api/gemini/pedagogical/parent-message',
+          outcome: 'ok',
+          httpStatus: 200,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          action,
+          evidenceCount,
+          promptChars,
+          systemChars: PARENT_MESSAGE_SYSTEM_INSTRUCTION.length,
+          attempts: telemetryRef.current?.attempts ?? 1,
+          budgetMs: telemetryRef.current?.budgetMs ?? totalTimeoutMs,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
         });
+
+        if (!res.headersSent) {
+          res.json({
+            text: String(parsed.text || '').trim(),
+            notesForTeacher: String(parsed.notesForTeacher || '').trim(),
+          });
+        }
       } catch (error) {
         const classified = classifyGeminiApiError(error, 'generate');
+        logGeminiStageTiming({
+          route: '/api/gemini/pedagogical/parent-message',
+          outcome: classified.code,
+          httpStatus: classified.status,
+          model: telemetryRef.current?.model ?? GEMINI_MODEL,
+          thinkingLevel: 'LOW',
+          action,
+          evidenceCount,
+          promptChars,
+          systemChars: PARENT_MESSAGE_SYSTEM_INSTRUCTION.length,
+          attempts: telemetryRef.current?.attempts ?? 0,
+          budgetMs: telemetryRef.current?.budgetMs ?? DEFAULT_GEMINI_TOTAL_TIMEOUT_MS,
+          authVerifyMs: timing.authVerifyMs,
+          teacherApprovalMs: timing.teacherApprovalMs,
+          vaultFetchMs,
+          vaultDecryptMs,
+          geminiRequestMs: telemetryRef.current?.geminiRequestMs ?? 0,
+          responseParseMs: telemetryRef.current?.responseParseMs ?? 0,
+          totalMs: Date.now() - timing.requestStartedAtMs,
+        });
         console.error('Gemini pedagogical/parent-message error:', classified.code, sanitizeForLog(error));
-        res.status(classified.status).json({ error: classified.message, code: classified.code });
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message, code: classified.code });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
