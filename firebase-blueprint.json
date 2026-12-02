@@ -50,6 +50,40 @@
         "updatedAt"
       ]
     },
+    "TeacherApprovalAuditLog": {
+      "title": "TeacherApprovalAuditLog",
+      "description": "Nhật ký bất biến ghi lại mọi thao tác phê duyệt, từ chối, tạm khóa hoặc mở khóa tài khoản giáo viên bởi quản trị viên",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "targetDisplayName": { "type": "string", "maxLength": 150 },
+        "previousStatus": { "type": "string", "enum": ["unregistered", "pending", "approved", "rejected", "revoked"] },
+        "nextStatus": { "type": "string", "enum": ["approved", "rejected", "revoked"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "timestampMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUid", "targetEmail", "targetDisplayName", "previousStatus", "nextStatus", "reason", "actorUid", "actorEmail", "timestampMs", "createdAt"]
+    },
+    "TeacherKeyMetadata": {
+      "title": "TeacherKeyMetadata",
+      "description": "Trạng thái không bí mật (chỉ maskedHint, connected, mốc thời gian) cho Trung tâm Quản trị Giáo viên; tuyệt đối không chứa API key hoặc bản mã hóa",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "connected": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["connected", "not_connected", "needs_reconnect"] },
+        "maskedHint": { "type": "string", "maxLength": 40 },
+        "lastVerifiedAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "connected", "status", "maskedHint", "lastVerifiedAtMs", "updatedAtMs", "createdAt", "updatedAt"]
+    },
     "ClassConfig": {
       "title": "ClassConfig",
       "description": "Cấu hình lớp học, trường học, năm học và số dư quỹ hiện tại",
@@ -684,6 +718,14 @@
     "/teacher_access_requests/{userId}": {
       "schema": { "$ref": "#/entities/TeacherAccessRequest" },
       "description": "Danh sách yêu cầu cấp quyền và trạng thái phê duyệt tài khoản giáo viên"
+    },
+    "/teacher_approval_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/TeacherApprovalAuditLog" },
+      "description": "Nhật ký phê duyệt, từ chối và tạm khóa tài khoản giáo viên bất biến (chỉ Quản trị viên)"
+    },
+    "/teacher_key_metadata/{userId}": {
+      "schema": { "$ref": "#/entities/TeacherKeyMetadata" },
+      "description": "Trạng thái kết nối Gemini API key không bí mật của từng giáo viên (tuyệt đối không lưu khóa gốc hay ciphertext)"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserRoot" },

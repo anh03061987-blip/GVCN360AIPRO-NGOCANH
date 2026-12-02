@@ -283,7 +283,7 @@ service cloud.firestore {
         hasValidOwnerAndTimestamps(data, userId) &&
         data.code is string && data.code.size() <= 40 &&
         data.fullName is string && data.fullName.size() <= 150 &&
-        data.team is number && data.team >= 1 && data.team <= 4 &&
+        data.team is number && data.team >= 0 && data.team <= 4 &&
         data.subject is string && data.subject.size() <= 100 &&
         (!('tx1' in data) || data.tx1 == null || data.tx1 is number) &&
         (!('tx2' in data) || data.tx2 == null || data.tx2 is number) &&
@@ -364,7 +364,7 @@ service cloud.firestore {
         data.weekLabel is string && data.weekLabel.size() <= 40 &&
         data.studentCode is string && data.studentCode.size() <= 40 &&
         data.studentName is string && data.studentName.size() <= 150 &&
-        data.team is number && data.team >= 1 && data.team <= 4 &&
+        data.team is number && data.team >= 0 && data.team <= 4 &&
         data.oldRank in ['A', 'B', 'C'] &&
         data.newRank in ['A', 'B', 'C'] &&
         data.reason is string && data.reason.size() > 0 && data.reason.size() <= 600 &&
@@ -398,7 +398,7 @@ service cloud.firestore {
         (!('semester' in data) || (data.semester is string && data.semester.size() <= 40)) &&
         data.studentCode is string && data.studentCode.size() <= 40 &&
         data.studentName is string && data.studentName.size() <= 150 &&
-        data.team is number && data.team >= 1 && data.team <= 4 &&
+        data.team is number && data.team >= 0 && data.team <= 4 &&
         data.evidenceType is string && data.evidenceType.size() <= 80 &&
         data.level in ['mastered', 'consolidating', 'need_support'] &&
         (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
@@ -418,7 +418,7 @@ service cloud.firestore {
         (!('semester' in data) || (data.semester is string && data.semester.size() <= 40)) &&
         data.studentCode is string && data.studentCode.size() <= 40 &&
         data.studentName is string && data.studentName.size() <= 150 &&
-        data.team is number && data.team >= 1 && data.team <= 4 &&
+        data.team is number && data.team >= 0 && data.team <= 4 &&
         data.errorCategory is string && data.errorCategory.size() <= 150 &&
         (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
         (!('remedy' in data) || (data.remedy is string && data.remedy.size() <= 500)) &&
@@ -637,6 +637,32 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidTeacherApprovalAuditLog(data) {
+      return data.keys().hasAll(['targetUid', 'targetEmail', 'targetDisplayName', 'previousStatus', 'nextStatus', 'reason', 'actorUid', 'actorEmail', 'timestampMs', 'createdAt']) &&
+        data.keys().hasOnly(['targetUid', 'targetEmail', 'targetDisplayName', 'previousStatus', 'nextStatus', 'reason', 'actorUid', 'actorEmail', 'timestampMs', 'createdAt']) &&
+        data.targetUid is string && isValidId(data.targetUid) &&
+        data.targetEmail is string && data.targetEmail.size() <= 200 &&
+        data.targetDisplayName is string && data.targetDisplayName.size() <= 150 &&
+        data.previousStatus is string && data.previousStatus in ['unregistered', 'pending', 'approved', 'rejected', 'revoked'] &&
+        data.nextStatus is string && data.nextStatus in ['approved', 'rejected', 'revoked'] &&
+        data.reason is string && data.reason.size() > 0 && data.reason.size() <= 400 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorEmail is string && data.actorEmail.size() <= 200 &&
+        data.timestampMs is number &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTeacherKeyMetadata(data, userId) {
+      return hasValidOwnerAndTimestamps(data, userId) &&
+        data.keys().hasAll(['ownerUid', 'connected', 'status', 'maskedHint', 'lastVerifiedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'connected', 'status', 'maskedHint', 'lastVerifiedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt']) &&
+        data.connected is bool &&
+        data.status in ['connected', 'not_connected', 'needs_reconnect'] &&
+        data.maskedHint is string && data.maskedHint.size() <= 40 &&
+        data.lastVerifiedAtMs is number &&
+        data.updatedAtMs is number;
+    }
+
     // ========================================================================
     // COLLECTION MATCH BLOCKS
     // ========================================================================
@@ -719,6 +745,36 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'reviewNote', 'updatedAt']);
       allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isVerifiedUser() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /teacher_approval_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() &&
+        isValidTeacherApprovalAuditLog(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /teacher_key_metadata/{userId} {
+      allow get: if isValidId(userId) && (isApprovedTeacher(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isApprovedTeacher(userId) &&
+        isValidTeacherKeyMetadata(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isApprovedTeacher(userId) &&
+        isValidTeacherKeyMetadata(incoming(), userId) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['connected', 'status', 'maskedHint', 'lastVerifiedAtMs', 'updatedAtMs', 'updatedAt']);
+      allow delete: if isValidId(userId) && isApprovedTeacher(userId);
     }
 
     match /users/{userId} {

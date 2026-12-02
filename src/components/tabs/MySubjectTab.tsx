@@ -313,8 +313,8 @@ export function MySubjectTab({
         .join('\n');
       const weakSummary = supportStudents
         .map(
-          (s) =>
-            `- ${s.student.fullName}: ĐTB=${s.avg ?? 'Chưa có'}, Kỹ năng cần hỗ trợ=${s.needSupportCount}, Lỗi chưa sửa=${s.unfixedErrors}`
+          (s, idx) =>
+            `- HS #${String(idx + 1).padStart(2, '0')} (${s.student.team >= 1 && s.student.team <= 4 ? `Tổ ${s.student.team}` : 'Chưa phân tổ'}): ĐTB=${s.avg ?? 'Chưa có'}, Kỹ năng cần hỗ trợ=${s.needSupportCount}, Lỗi chưa sửa=${s.unfixedErrors}`
         )
         .join('\n');
 
@@ -322,8 +322,8 @@ export function MySubjectTab({
 Danh sách chủ đề kiến thức hiện tại:
 ${topicSummary || 'Chưa có chủ đề.'}
 
-Danh sách học sinh đang cần hỗ trợ:
-${weakSummary || 'Chưa có học sinh nào nằm trong nhóm yếu hoặc mắc lỗi chưa khắc phục.'}
+Tổng hợp ẩn danh nhóm học sinh đang cần hỗ trợ (${supportStudents.length} HS):
+${weakSummary || 'Chưa có học sinh nào nằm trong nhóm cần hỗ trợ hoặc mắc lỗi chưa khắc phục.'}
 
 Hãy đề xuất:
 1. Cách phân nhóm bài tập phụ đạo (cơ bản / củng cố / nâng cao) theo đúng kỹ năng còn hổng.

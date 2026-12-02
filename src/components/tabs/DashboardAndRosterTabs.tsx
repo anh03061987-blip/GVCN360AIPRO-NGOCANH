@@ -22,6 +22,8 @@ import {
   ArrowUpDown,
   RotateCcw,
   SlidersHorizontal,
+  KeyRound,
+  RefreshCw,
 } from 'lucide-react';
 import { ROLES, TICKET_TYPES } from '../../constants/gvcnConstants';
 import type {
@@ -38,6 +40,8 @@ import type {
   StudentRecord,
   TeacherAccessRequest,
   TeacherAccessStatus,
+  TeacherApprovalAuditLog,
+  TeacherKeyPublicStatus,
   WeeklyTeamStat,
 } from '../../types/gvcn';
 import { OfficerManagementSection } from '../OfficerManagementSection';
@@ -68,6 +72,10 @@ interface DashboardTabProps {
   students: StudentRecord[];
   stats: {
     totalStudents: number;
+    assignedTeamCount: number;
+    unassignedTeamCount: number;
+    latestLockedWeekLabel: string | null;
+    latestLockedTotal: number | null;
     pendingCount: number;
     approvedCount: number;
     fundBalance: number;
@@ -76,6 +84,8 @@ interface DashboardTabProps {
     teamStandings: {
       team: number;
       memberCount: number;
+      currentMemberCount: number;
+      lockedMemberCount: number | null;
       countA: number;
       countB: number;
       countC: number;
@@ -86,13 +96,22 @@ interface DashboardTabProps {
       kha: number;
       trungBinh: number;
       canHoTro: number;
+      unscored: number;
+      zeroScore: number;
+      invalidScore: number;
+      decliningCount: number;
+      improvingCount: number;
     };
     earlyWarnings: (StudentRecord & { reasons: string[] })[];
   };
+  earlyWarningScoreThreshold: number;
+  setEarlyWarningScoreThreshold: (val: number) => void;
+  earlyWarningMeritThreshold: number;
+  setEarlyWarningMeritThreshold: (val: number) => void;
   weeklySnapshotsCount: number;
   auditLogs: AuditLogRecord[];
   onNavigate: (tab: string) => void;
-  onSeedSampleStudents: () => void;
+  onNavigateUnassignedStudents?: () => void;
 }
 
 export function DashboardTab({
@@ -100,11 +119,18 @@ export function DashboardTab({
   activeRoleId,
   students,
   stats,
+  earlyWarningScoreThreshold,
+  setEarlyWarningScoreThreshold,
+  earlyWarningMeritThreshold,
+  setEarlyWarningMeritThreshold,
   weeklySnapshotsCount,
   auditLogs,
   onNavigate,
-  onSeedSampleStudents,
+  onNavigateUnassignedStudents,
 }: DashboardTabProps) {
+  const lockedScopeDiffers =
+    stats.latestLockedTotal !== null && stats.latestLockedTotal !== stats.totalStudents;
+
   return (
     <div className="space-y-6">
       {/* Hero Banner */}
@@ -128,10 +154,11 @@ export function DashboardTab({
           {students.length === 0 && activeRoleId === 'gvcn' && (
             <button
               type="button"
-              onClick={onSeedSampleStudents}
-              className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-md transition-all"
+              onClick={() => onNavigate('students')}
+              className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs shadow-md transition-all inline-flex items-center gap-1.5"
             >
-              Khởi tạo 8 học sinh mẫu
+              <Upload className="w-3.5 h-3.5" />
+              <span>Nhập danh sách Excel / CSV</span>
             </button>
           )}
           <button
@@ -163,7 +190,14 @@ export function DashboardTab({
             <Users className="w-4 h-4 text-teal-600" />
           </div>
           <div className="text-3xl font-extrabold text-[#102744] mt-2">{stats.totalStudents}</div>
-          <div className="text-xs text-slate-500 mt-1">Chia đều 4 Tổ học tập</div>
+          <div className="text-xs text-slate-500 mt-1">
+            Đã phân 4 Tổ: <strong className="text-slate-700">{stats.assignedTeamCount} HS</strong>
+            {stats.unassignedTeamCount > 0 && (
+              <span className="ml-1.5 text-amber-700 font-bold">
+                • Chưa phân tổ: {stats.unassignedTeamCount}
+              </span>
+            )}
+          </div>
         </button>
 
         <button
@@ -207,7 +241,7 @@ export function DashboardTab({
             {stats.avgSubjectScore ?? 'Chưa có'}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stats.scoredStudentsCount}/{stats.totalStudents} HS đã nhập điểm
+            {stats.scoredStudentsCount}/{stats.totalStudents} HS có điểm hợp lệ
           </div>
         </button>
       </div>
@@ -215,30 +249,59 @@ export function DashboardTab({
       {/* Team Standings + Score Distribution */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-bold text-base text-[#102744] flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-amber-500" />
+              <Trophy className="w-4 h-4 text-amber-500 shrink-0" />
               <span>Thống kê Thi đua 4 Tổ ({weeklySnapshotsCount} tuần đã chốt)</span>
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('team_emulation')}
-              className="text-xs font-bold text-[#0C9BA6] hover:underline flex items-center gap-1"
+              className="text-xs font-bold text-[#0C9BA6] hover:underline flex items-center gap-1 shrink-0"
             >
               <span>Xem chi tiết</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Sĩ số hiện tại: <strong className="text-[#102744]">{stats.totalStudents} HS</strong> (Tổ 1–4:{' '}
+              <strong>{stats.assignedTeamCount}</strong>
+              {stats.unassignedTeamCount > 0 ? `, Chưa phân tổ: ${stats.unassignedTeamCount}` : ''}).
+            </span>
+            {stats.latestLockedWeekLabel && (
+              <span
+                className={
+                  lockedScopeDiffers ? 'text-amber-800 font-semibold' : 'text-teal-700 font-semibold'
+                }
+              >
+                Dữ liệu A/B/C chốt tại {stats.latestLockedWeekLabel}: {stats.latestLockedTotal} HS
+                {lockedScopeDiffers ? ' (khác sĩ số hiện tại)' : ''}
+              </span>
+            )}
+          </div>
+
           <div className="space-y-2.5">
             {stats.teamStandings.map((t, idx) => (
-              <div key={t.team} className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+              <div
+                key={t.team}
+                className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+              >
                 <div className="flex items-center gap-3">
-                  <span className="w-7 h-7 rounded-lg bg-[#102744] text-white text-xs font-bold flex items-center justify-center">
+                  <span className="w-7 h-7 rounded-lg bg-[#102744] text-white text-xs font-bold flex items-center justify-center shrink-0">
                     #{idx + 1}
                   </span>
                   <div>
                     <div className="font-bold text-sm text-slate-900">Tổ {t.team}</div>
-                    <div className="text-xs text-slate-500">Sĩ số: {t.memberCount} HS</div>
+                    <div className="text-xs text-slate-500">
+                      Sĩ số hiện tại: <strong className="text-slate-700">{t.currentMemberCount} HS</strong>
+                      {t.lockedMemberCount !== null && t.lockedMemberCount !== t.currentMemberCount && (
+                        <span className="ml-1.5 text-amber-700">
+                          (khi chốt tuần: {t.lockedMemberCount} HS)
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <div className="text-right">
@@ -249,59 +312,160 @@ export function DashboardTab({
                 </div>
               </div>
             ))}
+
+            {stats.unassignedTeamCount > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <div className="text-xs">
+                    <div className="font-bold text-amber-950">
+                      Chưa phân tổ: {stats.unassignedTeamCount} học sinh
+                    </div>
+                    <div className="text-amber-800">
+                      Học sinh chưa gán Tổ (1–4) chưa được tính vào xếp hạng thi đua 4 Tổ.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onNavigateUnassignedStudents) {
+                      onNavigateUnassignedStudents();
+                    } else {
+                      onNavigate('students');
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                >
+                  <span>Phân tổ ngay</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="font-bold text-base text-[#102744] flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-500" />
-              <span>Cảnh báo sớm & Phổ điểm Môn {classConfig.subject}</span>
+              <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+              <span>Cảnh báo sớm &amp; Phổ điểm Môn {classConfig.subject}</span>
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('vnedu_import')}
-              className="text-xs font-bold text-[#0C9BA6] hover:underline"
+              className="text-xs font-bold text-[#0C9BA6] hover:underline shrink-0"
             >
               Nhập điểm vnEdu
             </button>
           </div>
 
-          <div className="grid grid-cols-4 gap-2 text-center text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
             <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
               <div className="font-extrabold text-lg text-emerald-800">{stats.scoreDistribution.gioi}</div>
-              <div className="text-emerald-700">Giỏi (≥8.0)</div>
+              <div className="text-emerald-700 font-semibold">Giỏi (≥ 8.0)</div>
             </div>
             <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200">
               <div className="font-extrabold text-lg text-sky-800">{stats.scoreDistribution.kha}</div>
-              <div className="text-sky-700">Khá (6.5–7.9)</div>
+              <div className="text-sky-700 font-semibold">Khá (6.5 – &lt; 8.0)</div>
             </div>
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
               <div className="font-extrabold text-lg text-amber-800">{stats.scoreDistribution.trungBinh}</div>
-              <div className="text-amber-700">TB (5.0–6.4)</div>
+              <div className="text-amber-700 font-semibold">TB (5.0 – &lt; 6.5)</div>
             </div>
             <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
               <div className="font-extrabold text-lg text-rose-800">{stats.scoreDistribution.canHoTro}</div>
-              <div className="text-rose-700">Cần hỗ trợ</div>
+              <div className="text-rose-700 font-semibold">Cần hỗ trợ (&lt; 5.0)</div>
             </div>
+          </div>
+
+          {/* Tách bạch dữ liệu: chưa nhập điểm / điểm 0.0 / điểm lỗi / xu hướng */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-medium">
+              Chưa nhập điểm: <strong>{stats.scoreDistribution.unscored}</strong>
+            </span>
+            <span className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-medium">
+              Điểm 0.0: <strong>{stats.scoreDistribution.zeroScore}</strong>
+            </span>
+            {stats.scoreDistribution.invalidScore > 0 && (
+              <span className="px-2 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-200 font-bold">
+                Điểm bất thường (&lt;0 hoặc &gt;10): {stats.scoreDistribution.invalidScore}
+              </span>
+            )}
+            {stats.scoreDistribution.decliningCount > 0 && (
+              <span className="px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                Giảm điểm: {stats.scoreDistribution.decliningCount}
+              </span>
+            )}
+            {stats.scoreDistribution.improvingCount > 0 && (
+              <span className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                Tiến bộ: {stats.scoreDistribution.improvingCount}
+              </span>
+            )}
+          </div>
+
+          {/* Tùy chỉnh ngưỡng cảnh báo sớm theo GVCN */}
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-[#102744]">Ngưỡng cảnh báo sớm (GVCN tùy chỉnh):</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-slate-600">
+                  <span>ĐTB &lt;</span>
+                  <select
+                    value={String(earlyWarningScoreThreshold)}
+                    onChange={(e) => setEarlyWarningScoreThreshold(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white font-bold text-[#102744]"
+                  >
+                    <option value="5">5.0 (khớp Cần hỗ trợ)</option>
+                    <option value="5.5">5.5 (cảnh báo cận sàn)</option>
+                    <option value="6">6.0</option>
+                    <option value="6.5">6.5</option>
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-slate-600">
+                  <span>Rèn luyện &lt;</span>
+                  <select
+                    value={String(earlyWarningMeritThreshold)}
+                    onChange={(e) => setEarlyWarningMeritThreshold(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white font-bold text-[#102744]"
+                  >
+                    <option value="90">90</option>
+                    <option value="95">95</option>
+                    <option value="98">98</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            {earlyWarningScoreThreshold > 5.0 && (
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Lưu ý: Phổ điểm <strong>Cần hỗ trợ (&lt; 5.0)</strong> thống kê học sinh dưới 5.0, còn danh sách cảnh báo sớm bên dưới đang đặt ngưỡng <strong>&lt; {earlyWarningScoreThreshold.toFixed(1)}</strong> để phát hiện sớm nhóm cận sàn (ví dụ 5.0 – {(earlyWarningScoreThreshold - 0.1).toFixed(1)}) cần hỗ trợ kịp thời.
+              </p>
+            )}
           </div>
 
           {stats.earlyWarnings.length === 0 ? (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-              Chưa có học sinh nào nằm trong nhóm cảnh báo điểm bộ môn dưới 5.5 hoặc rèn luyện dưới 95.
+              Chưa có học sinh nào nằm trong nhóm cảnh báo điểm bộ môn dưới {earlyWarningScoreThreshold.toFixed(1)} hoặc rèn luyện dưới {earlyWarningMeritThreshold}.
             </div>
           ) : (
-            <div className="space-y-2 max-h-40 overflow-y-auto">
+            <div className="space-y-2 max-h-44 overflow-y-auto">
               {stats.earlyWarnings.map((w) => (
-                <div key={w.id} className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs flex items-center justify-between">
+                <div
+                  key={w.id}
+                  className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs flex flex-wrap items-center justify-between gap-2"
+                >
                   <span className="font-bold text-rose-950">
-                    {w.fullName} (Tổ {w.team})
+                    {w.fullName} ({w.team >= 1 && w.team <= 4 ? `Tổ ${w.team}` : 'Chưa phân tổ'})
                   </span>
                   <span className="text-rose-800">{w.reasons.join(' • ')}</span>
                 </div>
               ))}
             </div>
           )}
+
+          <p className="text-[11px] text-slate-400 italic">
+            Nhóm điểm theo dõi nội bộ giúp GVCN kịp thời hỗ trợ học tập, không thay thế kết quả đánh giá xếp loại chính thức theo quy định của Bộ GD&amp;ĐT.
+          </p>
         </div>
       </div>
 
@@ -356,7 +520,6 @@ interface StudentsTabProps {
   setSearchStudent: (v: string) => void;
   filterTeam: string;
   setFilterTeam: (v: string) => void;
-  onSeedSampleStudents: () => void;
   onOpenRosterOrderModal?: () => void;
   onOpenBulkModal: () => void;
   onOpenAddModal: () => void;
@@ -386,7 +549,6 @@ export function StudentsTab({
   setSearchStudent,
   filterTeam,
   setFilterTeam,
-  onSeedSampleStudents,
   onOpenRosterOrderModal,
   onOpenBulkModal,
   onOpenAddModal,
@@ -590,15 +752,6 @@ export function StudentsTab({
 
         {canGvcnManageRoles && (
           <div className="flex flex-wrap items-center gap-2">
-            {students.length === 0 && (
-              <button
-                type="button"
-                onClick={onSeedSampleStudents}
-                className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold"
-              >
-                Khởi tạo 8 HS mẫu
-              </button>
-            )}
             {students.length > 0 && (
               <button
                 type="button"
@@ -701,11 +854,14 @@ export function StudentsTab({
           onChange={(e) => setFilterTeam(e.target.value)}
           className="px-3.5 py-2 rounded-xl border border-slate-300 text-sm font-medium bg-slate-50"
         >
-          <option value="all">Tất cả 4 Tổ ({students.length})</option>
+          <option value="all">Tất cả Tổ ({students.length})</option>
           <option value="1">Tổ 1 ({students.filter((s) => Number(s.team) === 1).length})</option>
           <option value="2">Tổ 2 ({students.filter((s) => Number(s.team) === 2).length})</option>
           <option value="3">Tổ 3 ({students.filter((s) => Number(s.team) === 3).length})</option>
           <option value="4">Tổ 4 ({students.filter((s) => Number(s.team) === 4).length})</option>
+          <option value="0">
+            Chưa phân tổ ({students.filter((s) => !(Number(s.team) >= 1 && Number(s.team) <= 4)).length})
+          </option>
         </select>
         <select
           value={filterRole}
@@ -1415,10 +1571,16 @@ interface RolesTabProps {
   activeRoleId: string;
   onSelectRole: (roleId: string) => void;
   isPrimaryAdmin?: boolean;
+  adminConfigMissing?: boolean;
+  currentUserUid?: string;
   teacherRequests?: TeacherAccessRequest[];
+  teacherApprovalAuditLogs?: TeacherApprovalAuditLog[];
+  teacherKeyStatusByUid?: Record<string, TeacherKeyPublicStatus>;
+  onRefreshAdminTeachers?: () => Promise<void>;
   onUpdateTeacherRequestStatus?: (
     req: TeacherAccessRequest,
-    nextStatus: TeacherAccessStatus
+    nextStatus: TeacherAccessStatus,
+    customReason?: string
   ) => Promise<void>;
   processingTeacherUid?: string | null;
   classConfig?: ClassConfig;
@@ -1472,7 +1634,12 @@ export function RolesTab({
   activeRoleId,
   onSelectRole,
   isPrimaryAdmin = false,
+  adminConfigMissing = false,
+  currentUserUid = '',
   teacherRequests = [],
+  teacherApprovalAuditLogs = [],
+  teacherKeyStatusByUid = {},
+  onRefreshAdminTeachers,
   onUpdateTeacherRequestStatus,
   processingTeacherUid = null,
   classConfig,
@@ -1497,6 +1664,48 @@ export function RolesTab({
   onDeleteOfficerAccount,
 }: RolesTabProps) {
   const pendingTeacherCount = teacherRequests.filter((r) => r.status === 'pending').length;
+  const [adminTeacherSearch, setAdminTeacherSearch] = useState('');
+  const [adminTeacherStatusFilter, setAdminTeacherStatusFilter] = useState<'all' | TeacherAccessStatus>('all');
+  const [reasonPrompt, setReasonPrompt] = useState<{
+    req: TeacherAccessRequest;
+    nextStatus: 'rejected' | 'revoked';
+    reason: string;
+  } | null>(null);
+  const [isRefreshingAdmin, setIsRefreshingAdmin] = useState(false);
+
+  const filteredAdminTeacherRequests = useMemo(() => {
+    const q = adminTeacherSearch.trim().toLowerCase();
+    return teacherRequests.filter((req) => {
+      if (adminTeacherStatusFilter !== 'all' && req.status !== adminTeacherStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (req.email || '').toLowerCase().includes(q) ||
+        (req.displayName || '').toLowerCase().includes(q) ||
+        (req.requestedSchool || '').toLowerCase().includes(q) ||
+        (req.requestedClass || '').toLowerCase().includes(q)
+      );
+    });
+  }, [teacherRequests, adminTeacherSearch, adminTeacherStatusFilter]);
+
+  const handleRefreshAdminClick = async () => {
+    if (!onRefreshAdminTeachers) return;
+    setIsRefreshingAdmin(true);
+    try {
+      await onRefreshAdminTeachers();
+    } finally {
+      setIsRefreshingAdmin(false);
+    }
+  };
+
+  const handleConfirmReasonAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reasonPrompt || !onUpdateTeacherRequestStatus) return;
+    const { req, nextStatus, reason } = reasonPrompt;
+    await onUpdateTeacherRequestStatus(req, nextStatus, reason.trim());
+    setReasonPrompt(null);
+  };
 
   const governance = useMemo(
     () =>
@@ -1886,49 +2095,182 @@ export function RolesTab({
           />
         )}
 
+      {!isPrimaryAdmin && adminConfigMissing && activeRoleId === 'gvcn' && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-5 space-y-2 text-xs sm:text-sm text-amber-950">
+          <div className="font-bold flex items-center gap-2 text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Chưa cấu hình biến môi trường ADMIN_UIDS trên máy chủ</span>
+          </div>
+          <p className="text-xs text-amber-900 leading-relaxed">
+            Để đảm bảo bảo mật đa giáo viên, hệ thống không tự động cấp quyền Quản trị viên khi biến môi trường{' '}
+            <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono">ADMIN_UIDS</code> chưa được thiết lập trên Vercel / Secrets.
+            {currentUserUid && (
+              <>
+                {' '}
+                Firebase UID hiện tại của bạn là:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white border border-amber-300 font-mono select-all">
+                  {currentUserUid}
+                </code>
+                . Hãy thêm UID này vào <code>ADMIN_UIDS</code> trong Vercel Environment Variables rồi Redeploy để mở Trung tâm Quản trị Giáo viên.
+              </>
+            )}
+          </p>
+        </div>
+      )}
+
       {isPrimaryAdmin && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="px-5 py-4 bg-gradient-to-r from-[#102744] to-[#0C9BA6] text-white flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-sm sm:text-base flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-teal-200" />
-                <span>Phê duyệt Tài khoản Giáo viên mới (Quản trị hệ thống)</span>
+                <span>TRUNG TÂM QUẢN TRỊ GIÁO VIÊN</span>
               </h3>
               <p className="text-xs text-teal-100 mt-0.5">
-                Tài khoản Google mới đăng nhập sẽ ở trạng thái &ldquo;Chờ cấp quyền&rdquo; cho đến khi bạn phê duyệt. Giáo viên được duyệt chỉ thấy dữ liệu lớp riêng của họ.
+                Phê duyệt, từ chối, tạm khóa hoặc mở khóa tài khoản giáo viên (xác thực quản trị ở máy chủ). Chỉ hiển thị trạng thái kết nối Gemini AI, tuyệt đối không xem API key cá nhân.
               </p>
             </div>
-            <span className="px-3 py-1 rounded-lg bg-white/15 text-xs font-bold">
-              {pendingTeacherCount} yêu cầu chờ duyệt
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1 rounded-lg bg-white/15 text-xs font-bold">
+                {pendingTeacherCount} yêu cầu chờ duyệt
+              </span>
+              {onRefreshAdminTeachers && (
+                <button
+                  type="button"
+                  onClick={handleRefreshAdminClick}
+                  disabled={isRefreshingAdmin}
+                  className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingAdmin ? 'animate-spin' : ''}`} />
+                  <span>Làm mới</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="p-5">
-            {teacherRequests.length === 0 ? (
+          <div className="p-5 space-y-5">
+            {/* Tìm kiếm giáo viên theo email/họ tên & lọc theo trạng thái */}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={adminTeacherSearch}
+                  onChange={(e) => setAdminTeacherSearch(e.target.value)}
+                  placeholder="Tìm giáo viên theo email, họ tên, trường hoặc lớp..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
+                />
+              </div>
+              <select
+                value={adminTeacherStatusFilter}
+                onChange={(e) =>
+                  setAdminTeacherStatusFilter(e.target.value as 'all' | TeacherAccessStatus)
+                }
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs sm:text-sm font-semibold text-[#102744]"
+              >
+                <option value="all">Tất cả trạng thái ({teacherRequests.length})</option>
+                <option value="pending">
+                  Chờ duyệt ({teacherRequests.filter((r) => r.status === 'pending').length})
+                </option>
+                <option value="approved">
+                  Đã phê duyệt ({teacherRequests.filter((r) => r.status === 'approved').length})
+                </option>
+                <option value="rejected">
+                  Bị từ chối ({teacherRequests.filter((r) => r.status === 'rejected').length})
+                </option>
+                <option value="revoked">
+                  Đã tạm khóa ({teacherRequests.filter((r) => r.status === 'revoked').length})
+                </option>
+              </select>
+            </div>
+
+            {reasonPrompt && (
+              <form
+                onSubmit={handleConfirmReasonAction}
+                className="p-4 rounded-xl bg-rose-50 border border-rose-200 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs sm:text-sm font-bold text-rose-900">
+                    {reasonPrompt.nextStatus === 'rejected'
+                      ? `Nhập lý do từ chối yêu cầu của ${reasonPrompt.req.displayName} (${reasonPrompt.req.email})`
+                      : `Nhập lý do tạm khóa tài khoản ${reasonPrompt.req.displayName} (${reasonPrompt.req.email})`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReasonPrompt(null)}
+                    className="text-rose-700 hover:text-rose-900 p-1"
+                    aria-label="Đóng"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  value={reasonPrompt.reason}
+                  onChange={(e) =>
+                    setReasonPrompt((prev) => (prev ? { ...prev, reason: e.target.value } : null))
+                  }
+                  placeholder={
+                    reasonPrompt.nextStatus === 'rejected'
+                      ? 'Ví dụ: Chưa xác minh được thông tin trường công tác...'
+                      : 'Ví dụ: Tạm khóa theo yêu cầu rà soát tài khoản học kỳ...'
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-rose-300 bg-white text-sm focus:outline-hidden focus:ring-2 focus:ring-rose-500"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReasonPrompt(null)}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-bold"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={processingTeacherUid === reasonPrompt.req.uid}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    {reasonPrompt.nextStatus === 'rejected' ? 'Xác nhận từ chối' : 'Xác nhận tạm khóa'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {filteredAdminTeacherRequests.length === 0 ? (
               <div className="text-sm text-slate-500 text-center py-6 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                Chưa có giáo viên nào khác gửi yêu cầu cấp quyền.
+                {teacherRequests.length === 0
+                  ? 'Chưa có giáo viên nào khác gửi yêu cầu cấp quyền.'
+                  : 'Không tìm thấy giáo viên phù hợp từ khóa hoặc bộ lọc trạng thái.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs sm:text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase">
-                      <th className="py-2.5 pr-4">Giáo viên / Gmail</th>
-                      <th className="py-2.5 pr-4">Trường & Lớp dự kiến</th>
-                      <th className="py-2.5 pr-4">Trạng thái</th>
+                      <th className="py-2.5 pr-4">Giáo viên / Email Google</th>
+                      <th className="py-2.5 pr-4">Trường, Môn & Lớp dự kiến</th>
+                      <th className="py-2.5 pr-4">Trạng thái duyệt</th>
+                      <th className="py-2.5 pr-4">Gemini AI cá nhân</th>
                       <th className="py-2.5 text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {teacherRequests.map((req) => {
+                    {filteredAdminTeacherRequests.map((req) => {
                       const isBusy = processingTeacherUid === req.uid;
+                      const keyMeta = teacherKeyStatusByUid[req.uid];
                       return (
                         <tr key={req.uid} className="hover:bg-slate-50/70">
                           <td className="py-3 pr-4">
                             <div className="font-bold text-[#102744]">{req.displayName}</div>
                             <div className="text-xs text-slate-500">{req.email}</div>
                             {req.note && (
-                              <div className="text-xs text-slate-500 italic mt-0.5">Ghi chú: {req.note}</div>
+                              <div className="text-xs text-slate-500 italic mt-0.5">Lời nhắn: {req.note}</div>
+                            )}
+                            {req.reviewNote && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Phản hồi QT: {req.reviewNote}
+                              </div>
                             )}
                           </td>
                           <td className="py-3 pr-4">
@@ -1945,18 +2287,30 @@ export function RolesTab({
                                 req.status === 'approved'
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                   : req.status === 'pending'
-                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
                               }`}
                             >
                               {req.status === 'approved'
                                 ? 'Đã phê duyệt'
                                 : req.status === 'pending'
-                                ? 'Chờ cấp quyền'
-                                : req.status === 'rejected'
-                                ? 'Đã từ chối'
-                                : 'Đã thu hồi'}
+                                  ? 'Chờ duyệt'
+                                  : req.status === 'rejected'
+                                    ? 'Bị từ chối'
+                                    : 'Đã tạm khóa'}
                             </span>
+                          </td>
+                          <td className="py-3 pr-4">
+                            {keyMeta?.connected ? (
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 text-xs font-semibold">
+                                <KeyRound className="w-3.5 h-3.5 text-[#0C9BA6]" />
+                                <span>Đã kết nối {keyMeta.maskedHint ? `(${keyMeta.maskedHint})` : ''}</span>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs font-medium">
+                                Chưa kết nối
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 text-right">
                             <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -1964,17 +2318,31 @@ export function RolesTab({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => onUpdateTeacherRequestStatus?.(req, 'approved')}
+                                  onClick={() =>
+                                    onUpdateTeacherRequestStatus?.(
+                                      req,
+                                      'approved',
+                                      req.status === 'revoked'
+                                        ? 'Đã được quản trị viên mở khóa lại tài khoản giáo viên.'
+                                        : 'Đã được quản trị viên phê duyệt quyền Giáo viên.'
+                                    )
+                                  }
                                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
                                 >
-                                  Phê duyệt
+                                  {req.status === 'revoked' ? 'Mở khóa lại' : 'Phê duyệt'}
                                 </button>
                               )}
                               {req.status === 'pending' && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => onUpdateTeacherRequestStatus?.(req, 'rejected')}
+                                  onClick={() =>
+                                    setReasonPrompt({
+                                      req,
+                                      nextStatus: 'rejected',
+                                      reason: '',
+                                    })
+                                  }
                                   className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 text-xs font-bold"
                                 >
                                   Từ chối
@@ -1984,10 +2352,16 @@ export function RolesTab({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => onUpdateTeacherRequestStatus?.(req, 'revoked')}
+                                  onClick={() =>
+                                    setReasonPrompt({
+                                      req,
+                                      nextStatus: 'revoked',
+                                      reason: '',
+                                    })
+                                  }
                                   className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 hover:text-rose-700 disabled:opacity-50 text-slate-700 text-xs font-bold"
                                 >
-                                  Thu hồi quyền
+                                  Tạm khóa
                                 </button>
                               )}
                             </div>
@@ -1999,6 +2373,43 @@ export function RolesTab({
                 </table>
               </div>
             )}
+
+            {/* Lịch sử phê duyệt & thu hồi quyền giáo viên */}
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#102744] uppercase tracking-wide">
+                <History className="w-4 h-4 text-[#0C9BA6]" />
+                <span>Lịch sử phê duyệt &amp; tạm khóa giáo viên</span>
+              </div>
+              {teacherApprovalAuditLogs.length === 0 ? (
+                <div className="text-xs text-slate-500 bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                  Chưa có bản ghi lịch sử phê duyệt mới. Mọi thao tác Phê duyệt / Từ chối / Tạm khóa / Mở khóa sẽ được tự động ghi nhận tại đây.
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/40">
+                  {teacherApprovalAuditLogs.slice(0, 20).map((log) => (
+                    <div key={log.id} className="px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-[#102744]">
+                          {log.targetDisplayName || log.targetEmail || log.targetUid}
+                        </span>{' '}
+                        <span className="text-slate-500">({log.targetEmail})</span>:{' '}
+                        <span className="font-semibold text-slate-600">{log.previousStatus}</span> →{' '}
+                        <span className="font-bold text-[#0C9BA6]">{log.nextStatus}</span>
+                        {log.reason && <div className="text-slate-600 mt-0.5">Lý do: {log.reason}</div>}
+                      </div>
+                      <div className="text-[11px] text-slate-500 text-right">
+                        <div>Bởi: {log.actorEmail}</div>
+                        <div>
+                          {log.timestampMs
+                            ? new Date(log.timestampMs).toLocaleString('vi-VN')
+                            : '—'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

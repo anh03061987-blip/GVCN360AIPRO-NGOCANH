@@ -41,6 +41,28 @@ export interface TeacherAccessRequest {
   updatedAt?: unknown;
 }
 
+export interface TeacherApprovalAuditLog {
+  id: string;
+  targetUid: string;
+  targetEmail: string;
+  targetDisplayName: string;
+  previousStatus: string;
+  nextStatus: string;
+  reason: string;
+  actorUid: string;
+  actorEmail: string;
+  timestampMs: number;
+}
+
+export interface TeacherKeyPublicStatus {
+  ownerUid: string;
+  connected: boolean;
+  status: 'connected' | 'not_connected' | 'needs_reconnect';
+  maskedHint: string;
+  lastVerifiedAtMs: number | null;
+  updatedAtMs: number | null;
+}
+
 export type OfficerRoleId =
   | 'lop_truong'
   | 'to_truong_1'

@@ -375,28 +375,28 @@ export function PendingTeacherGate({
 
   const statusMeta = {
     unregistered: {
-      badge: 'Chờ cấp quyền',
+      badge: 'Chờ duyệt',
       badgeClass: 'bg-amber-100 text-amber-900 border-amber-200',
-      title: 'Tài khoản chưa được cấp quyền sử dụng',
-      desc: 'Để bảo vệ tuyệt đối dữ liệu học sinh của các lớp đang vận hành, tài khoản Google mới cần gửi yêu cầu và được quản trị viên phê duyệt trước khi tạo không gian lớp học riêng.',
+      title: 'YÊU CẦU CẤP QUYỀN GIÁO VIÊN',
+      desc: 'Để bảo vệ tuyệt đối dữ liệu học sinh của các lớp đang vận hành, thầy/cô vui lòng gửi thông tin công tác để quản trị viên GVCN 360 AI PRO phê duyệt trước khi sử dụng hệ thống.',
     },
     pending: {
-      badge: 'Đang chờ phê duyệt',
+      badge: 'Chờ duyệt',
       badgeClass: 'bg-sky-100 text-sky-900 border-sky-200',
-      title: 'Chờ cấp quyền từ Quản trị viên',
-      desc: 'Yêu cầu của bạn đã được ghi nhận an toàn. Ngay khi quản trị viên phê duyệt, bạn sẽ có không gian lớp học độc lập riêng và toàn quyền quản lý lớp mình.',
+      title: 'YÊU CẦU CẤP QUYỀN GIÁO VIÊN',
+      desc: 'Yêu cầu của thầy/cô đã được gửi đến quản trị viên GVCN 360 AI PRO. Vui lòng chờ phê duyệt trước khi sử dụng hệ thống.',
     },
     rejected: {
-      badge: 'Yêu cầu chưa được duyệt',
+      badge: 'Bị từ chối',
       badgeClass: 'bg-rose-100 text-rose-900 border-rose-200',
-      title: 'Yêu cầu cấp quyền chưa được chấp thuận',
-      desc: existingRequest?.reviewNote || 'Vui lòng liên hệ quản trị viên hệ thống nếu cần hỗ trợ cấp quyền.',
+      title: 'Yêu cầu cấp quyền giáo viên bị từ chối',
+      desc: existingRequest?.reviewNote || 'Vui lòng liên hệ quản trị viên GVCN 360 AI PRO nếu cần hỗ trợ cấp quyền.',
     },
     revoked: {
-      badge: 'Đã tạm thu hồi quyền',
+      badge: 'Đã tạm khóa',
       badgeClass: 'bg-rose-100 text-rose-900 border-rose-200',
-      title: 'Quyền truy cập của tài khoản này đang tạm khóa',
-      desc: existingRequest?.reviewNote || 'Vui lòng liên hệ quản trị viên hệ thống để được khôi phục quyền.',
+      title: 'Tài khoản giáo viên hiện đang tạm khóa',
+      desc: existingRequest?.reviewNote || 'Vui lòng liên hệ quản trị viên GVCN 360 AI PRO để được mở khóa lại quyền truy cập.',
     },
   }[accessState];
 
@@ -436,7 +436,7 @@ export function PendingTeacherGate({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Họ và tên Giáo viên *
+                    Họ và tên *
                   </label>
                   <input
                     type="text"
@@ -449,27 +449,25 @@ export function PendingTeacherGate({
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Trường học *
+                    Email Google đã xác thực
+                  </label>
+                  <input
+                    type="email"
+                    readOnly
+                    value={userEmail}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-600 text-sm cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Trường công tác *
                   </label>
                   <input
                     type="text"
                     required
                     value={requestedSchool}
                     onChange={(e) => setRequestedSchool(e.target.value)}
-                    placeholder="Ví dụ: THPT Nguyễn Trãi"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Lớp chủ nhiệm dự kiến *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={requestedClass}
-                    onChange={(e) => setRequestedClass(e.target.value)}
-                    placeholder="Ví dụ: 11A2"
+                    placeholder="Ví dụ: THPT Hòa Đa"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
                   />
                 </div>
@@ -481,13 +479,23 @@ export function PendingTeacherGate({
                     type="text"
                     value={requestedSubject}
                     onChange={(e) => setRequestedSubject(e.target.value)}
-                    placeholder="Ví dụ: Ngữ văn, Vật lí..."
+                    placeholder="Ví dụ: Ngữ văn, Toán, Vật lí..."
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Lớp dự kiến chủ nhiệm *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={requestedClass}
+                    onChange={(e) => setRequestedClass(e.target.value)}
+                    placeholder="Ví dụ: 11A2"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Năm học</label>
                   <input
@@ -498,18 +506,19 @@ export function PendingTeacherGate({
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Ghi chú gửi quản trị viên
-                  </label>
-                  <input
-                    type="text"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Không bắt buộc"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
-                  />
-                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Lời nhắn cho quản trị viên (không bắt buộc)
+                </label>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Ví dụ: Giáo viên chủ nhiệm khối 11, cần sử dụng cho năm học mới"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
+                />
               </div>
 
               <button
@@ -518,7 +527,7 @@ export function PendingTeacherGate({
                 className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#102744] to-[#0C9BA6] hover:opacity-95 disabled:opacity-60 text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2"
               >
                 <Send className="w-4 h-4" />
-                <span>{isSubmitting ? 'Đang gửi yêu cầu...' : 'Gửi yêu cầu cấp quyền Giáo viên'}</span>
+                <span>{isSubmitting ? 'Đang gửi yêu cầu...' : 'GỬI YÊU CẦU CẤP QUYỀN'}</span>
               </button>
             </form>
           ) : (
@@ -635,7 +644,7 @@ export function NewTeacherSetupGate({
               <Building2 className="w-5 h-5 text-teal-200" />
             </div>
             <div>
-              <h1 className="font-bold text-base">Khởi tạo Không gian Lớp học Riêng</h1>
+              <h1 className="font-bold text-base">THIẾT LẬP KHÔNG GIAN CHỦ NHIỆM</h1>
               <p className="text-xs text-teal-100">{userEmail} • Đã được phê duyệt quyền Giáo viên</p>
             </div>
           </div>
@@ -644,7 +653,8 @@ export function NewTeacherSetupGate({
         <form onSubmit={handleSubmit} className="p-6 sm:p-7 space-y-4">
           <p className="text-sm text-slate-600 leading-relaxed">
             Chào mừng thầy/cô đến với <strong>GVCN 360 AI PRO</strong>. Hãy thiết lập thông tin lớp đầu tiên
-            để hệ thống tạo dữ liệu độc lập hoàn toàn cho tài khoản của thầy/cô.
+            để hệ thống tạo dữ liệu độc lập hoàn toàn cho tài khoản của thầy/cô. Sau bước này, thầy/cô có thể nhập ngay{' '}
+            <strong>Danh sách học sinh</strong> từ Excel hoặc thêm từng em và tùy chọn kết nối Gemini AI cá nhân.
           </p>
 
           {error && (

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -58,7 +58,7 @@ import {
   handleFirestoreError,
   OperationType,
   signOutUser,
-  PRIMARY_ADMIN_EMAIL,
+  fetchAuthenticatedJson,
   getAuthBearerHeaders,
   getTeamFromOfficerRoles,
   isOfficerAuthEmail,
@@ -69,7 +69,6 @@ import {
 } from './firebase';
 import {
   DEFAULT_EMULATION_STANDARDS,
-  INITIAL_SAMPLE_STUDENTS,
   ROLES,
   TICKET_TYPES,
   normalizeSlug,
@@ -102,6 +101,8 @@ import type {
   SubjectScoreRecord,
   TeacherAccessRequest,
   TeacherAccessStatus,
+  TeacherApprovalAuditLog,
+  TeacherKeyPublicStatus,
   TicketRecord,
   TicketType,
   VneduImportLog,
@@ -115,6 +116,7 @@ import {
   NewTeacherSetupGate,
   OfficerChangePasswordModal,
 } from './components/AuthGate';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   AdjustRankModal,
   BatchConfirmModal,
@@ -166,6 +168,7 @@ import {
 import {
   GeminiKeySetupPanel,
   INITIAL_GEMINI_KEY_STATUS,
+  fetchTeacherGeminiKeyStatus,
   type TeacherGeminiKeyStatus,
 } from './components/GeminiKeySetupPanel';
 import {
@@ -265,19 +268,92 @@ export default function App() {
   const [geminiKeyStatus, setGeminiKeyStatus] = useState<TeacherGeminiKeyStatus>(INITIAL_GEMINI_KEY_STATUS);
   const [showGeminiKeyModal, setShowGeminiKeyModal] = useState(false);
   const [geminiStep2DismissedUid, setGeminiStep2DismissedUid] = useState<string | null>(null);
+  const [serverVerifiedAdmin, setServerVerifiedAdmin] = useState(false);
+  const [adminConfigMissing, setAdminConfigMissing] = useState(false);
+  const [earlyWarningScoreThreshold, setEarlyWarningScoreThreshold] = useState<number>(5.5);
+  const [earlyWarningMeritThreshold, setEarlyWarningMeritThreshold] = useState<number>(95);
+  const [adminTeacherAuditLogs, setAdminTeacherAuditLogs] = useState<TeacherApprovalAuditLog[]>([]);
+  const [adminTeacherKeyStatusByUid, setAdminTeacherKeyStatusByUid] = useState<
+    Record<string, TeacherKeyPublicStatus>
+  >({});
   const previousAuthUidRef = useRef<string | null>(null);
   const recordedOfficerLoginUidRef = useRef<string | null>(null);
 
   const isPrimaryAdmin = useMemo(
-    () =>
-      Boolean(
-        sessionKind === 'teacher' &&
-          user?.email &&
-          user.email.toLowerCase() === PRIMARY_ADMIN_EMAIL &&
-          user.emailVerified
-      ),
-    [sessionKind, user?.email, user?.emailVerified]
+    () => Boolean(sessionKind === 'teacher' && user?.emailVerified && serverVerifiedAdmin),
+    [sessionKind, user?.emailVerified, serverVerifiedAdmin]
   );
+
+  // Xác minh quyền Quản trị viên (ADMIN_UIDS / admins/{uid}) và trạng thái phê duyệt trực tiếp từ máy chủ
+  useEffect(() => {
+    if (!user || sessionKind !== 'teacher' || !user.emailVerified) {
+      setServerVerifiedAdmin(false);
+      setAdminConfigMissing(false);
+      return;
+    }
+    let cancelled = false;
+    fetchAuthenticatedJson<{
+      authenticated?: boolean;
+      approved?: boolean;
+      approvalStatus?: string;
+      isAdmin?: boolean;
+      isPrimaryAdmin?: boolean;
+      adminConfigured?: boolean;
+    }>('/api/auth/verify', {
+      method: 'GET',
+      timeoutMs: 12_000,
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok && res.data) {
+          const verifiedAdmin = res.data.isAdmin === true || res.data.isPrimaryAdmin === true;
+          const missingAdminEnv = res.data.adminConfigured === false;
+          setServerVerifiedAdmin(verifiedAdmin);
+          setAdminConfigMissing(missingAdminEnv);
+
+          if (verifiedAdmin || res.data.approved === true) {
+            try {
+              const userRef = doc(db, 'users', user.uid);
+              const rootSnap = await getDoc(userRef);
+              if (!rootSnap.exists()) {
+                await setDoc(userRef, {
+                  uid: user.uid,
+                  email: user.email || '',
+                  displayName: user.displayName || 'Giáo viên chủ nhiệm',
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+              if (!cancelled) {
+                setTeacherAccessState('approved');
+                setUserRootReady(true);
+              }
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+            }
+          } else if (missingAdminEnv) {
+            // Không tự cấp quyền Admin khi thiếu ADMIN_UIDS, nhưng vẫn cho phép tài khoản chủ đã có hồ sơ users/{uid} mở dữ liệu lớp hiện hữu
+            try {
+              const rootSnap = await getDoc(doc(db, 'users', user.uid));
+              if (!cancelled && rootSnap.exists()) {
+                setTeacherAccessState('approved');
+                setUserRootReady(true);
+              }
+            } catch {
+              // Bỏ qua nếu không có quyền đọc users/{uid}
+            }
+          }
+        } else {
+          setServerVerifiedAdmin(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setServerVerifiedAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, sessionKind]);
 
   const isRealOfficer = sessionKind === 'officer' && Boolean(officerMembership?.active);
   const isRealMonitor = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_truong'));
@@ -656,7 +732,11 @@ export default function App() {
     setParentMessagesMap({});
     setActiveRoleId('gvcn');
     setActiveTab('dashboard');
+    setServerVerifiedAdmin(false);
+    setAdminConfigMissing(false);
     setAdminTeacherRequests([]);
+    setAdminTeacherAuditLogs([]);
+    setAdminTeacherKeyStatusByUid({});
     setOfficerMembership(null);
     setOfficerMembershipLoading(false);
     setShowOfficerChangePasswordModal(false);
@@ -684,13 +764,28 @@ export default function App() {
     seededTopicsRef.current = {};
   };
 
-  // Đăng xuất an toàn: xóa sạch 100% dữ liệu lớp học & phiên cũ khỏi bộ nhớ trình duyệt
+  // Đăng xuất an toàn: xóa sạch 100% dữ liệu lớp học, bộ nhớ tạm & khóa localStorage theo UID cũ
   const handleSignOut = async () => {
+    const signingOutUid = user?.uid || previousAuthUidRef.current;
     resetSensitiveSessionState();
     try {
       sessionStorage.clear();
     } catch {
       // Bỏ qua nếu môi trường iframe giới hạn sessionStorage
+    }
+    try {
+      if (signingOutUid && typeof window !== 'undefined' && window.localStorage) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i++) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith('gvcn360_') && k.includes(signingOutUid)) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+      }
+    } catch {
+      // Bỏ qua nếu môi trường trình duyệt giới hạn localStorage
     }
     await signOutUser();
   };
@@ -749,37 +844,25 @@ export default function App() {
       setOfficerMembership(null);
       setOfficerMembershipLoading(false);
 
-      const isOwnerAdmin = (currentUser.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
-      if (isOwnerAdmin) {
-        try {
-          const userRef = doc(db, 'users', currentUser.uid);
-          const snap = await getDoc(userRef);
-          if (!snap.exists()) {
-            await setDoc(userRef, {
-              uid: currentUser.uid,
-              email: currentUser.email || '',
-              displayName: currentUser.displayName || 'Giáo viên chủ nhiệm',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          setTeacherAccessState('approved');
-          setUserRootReady(true);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${currentUser.uid}`);
-        } finally {
-          setAuthLoading(false);
-        }
-      } else {
-        // Tài khoản Gmail khác: kiểm tra trạng thái phê duyệt thực tế trên Firestore trước khi cấp quyền
-        setTeacherAccessState('checking');
-        setUserRootReady(false);
-        setAuthLoading(false);
-      }
+      // Xác minh quyền Quản trị viên (ADMIN_UIDS) và trạng thái duyệt giáo viên từ máy chủ + Firestore (không gán cứng email ở frontend)
+      setTeacherAccessState('checking');
+      setUserRootReady(false);
+      setAuthLoading(false);
     });
 
     return () => unsubscribe();
   }, []);
+
+  const reloadTeacherGeminiKeyStatus = useCallback(async (): Promise<TeacherGeminiKeyStatus | null> => {
+    if (!user || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady) {
+      setGeminiKeyStatus(INITIAL_GEMINI_KEY_STATUS);
+      return null;
+    }
+    setGeminiKeyStatus((prev) => ({ ...prev, loading: true }));
+    const fresh = await fetchTeacherGeminiKeyStatus();
+    setGeminiKeyStatus(fresh);
+    return fresh;
+  }, [user, sessionKind, teacherAccessState, userRootReady]);
 
   // Bước 2: Kiểm tra trạng thái Gemini API key cá nhân (CHỈ dành cho Giáo viên đã duyệt, TUYỆT ĐỐI không chạy cho Cán bộ lớp)
   useEffect(() => {
@@ -792,54 +875,9 @@ export default function App() {
     setGeminiKeyStatus((prev) => ({ ...prev, loading: true }));
 
     (async () => {
-      try {
-        const headers = await getAuthBearerHeaders();
-        const resp = await fetch('/api/teacher/gemini-key/status', {
-          method: 'GET',
-          headers,
-        });
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status}`);
-        }
-        const data = (await resp.json()) as {
-          connected?: boolean;
-          status?: 'connected' | 'not_connected' | 'needs_reconnect';
-          maskedHint?: string;
-          lastVerifiedAtMs?: number | null;
-          updatedAtMs?: number | null;
-          usingDedicatedVaultSecret?: boolean;
-          encryptionKeyVersion?: 'v1-env' | 'v1-fallback' | null;
-          isProduction?: boolean;
-          message?: string;
-        };
-        if (cancelled) return;
-        setGeminiKeyStatus({
-          loading: false,
-          loaded: true,
-          connected: Boolean(data.connected),
-          status: data.status || (data.connected ? 'connected' : 'not_connected'),
-          maskedHint: data.maskedHint || '',
-          lastVerifiedAtMs: data.lastVerifiedAtMs ?? null,
-          updatedAtMs: data.updatedAtMs ?? null,
-          usingDedicatedVaultSecret: Boolean(data.usingDedicatedVaultSecret),
-          encryptionKeyVersion: data.encryptionKeyVersion ?? null,
-          isProduction: Boolean(data.isProduction),
-          message: data.message,
-        });
-      } catch {
-        if (cancelled) return;
-        setGeminiKeyStatus({
-          loading: false,
-          loaded: true,
-          connected: false,
-          status: 'not_connected',
-          maskedHint: '',
-          lastVerifiedAtMs: null,
-          updatedAtMs: null,
-          usingDedicatedVaultSecret: false,
-          message: 'Không thể tải trạng thái Gemini AI cá nhân. Bạn vẫn có thể quản lý lớp học bình thường.',
-        });
-      }
+      const fresh = await fetchTeacherGeminiKeyStatus();
+      if (cancelled) return;
+      setGeminiKeyStatus(fresh);
     })();
 
     return () => {
@@ -1177,7 +1215,7 @@ export default function App() {
     };
   }, [user, sessionKind, officerMembership]);
 
-  // Lắng nghe trạng thái phê duyệt quyền Giáo viên cho các tài khoản Google khác chủ ứng dụng
+  // Lắng nghe trạng thái phê duyệt quyền Giáo viên trên Firestore cho các tài khoản không phải Admin
   useEffect(() => {
     if (!user || sessionKind !== 'teacher' || isPrimaryAdmin) return;
 
@@ -1186,6 +1224,18 @@ export default function App() {
       reqRef,
       async (snap) => {
         if (!snap.exists()) {
+          // Kiểm tra chỉ đọc xem tài khoản đã có hồ sơ chủ sở hữu users/{uid} từ trước hay chưa
+          try {
+            const existingRoot = await getDoc(doc(db, 'users', user.uid));
+            if (existingRoot.exists()) {
+              setTeacherAccessRequest(null);
+              setTeacherAccessState('approved');
+              setUserRootReady(true);
+              return;
+            }
+          } catch {
+            // Tài khoản mới chưa có hồ sơ users/{uid}
+          }
           resetSensitiveSessionState();
           setTeacherAccessRequest(null);
           setTeacherAccessState('unregistered');
@@ -1289,10 +1339,27 @@ export default function App() {
   };
 
   const handleRefreshTeacherAccessStatus = async () => {
-    if (!user || isPrimaryAdmin) return;
+    if (!user) return;
     try {
+      const verifyRes = await fetchAuthenticatedJson<{
+        approved?: boolean;
+        isAdmin?: boolean;
+        isPrimaryAdmin?: boolean;
+        adminConfigured?: boolean;
+      }>('/api/auth/verify', { method: 'GET', timeoutMs: 12_000 });
+      if (verifyRes.ok && verifyRes.data) {
+        const verifiedAdmin = verifyRes.data.isAdmin === true || verifyRes.data.isPrimaryAdmin === true;
+        setServerVerifiedAdmin(verifiedAdmin);
+        setAdminConfigMissing(verifyRes.data.adminConfigured === false);
+        if (verifiedAdmin || verifyRes.data.approved === true) {
+          setTeacherAccessState('approved');
+          setUserRootReady(true);
+          return;
+        }
+      }
+
       const reqRef = doc(db, 'teacher_access_requests', user.uid);
-      const snap = await getDoc(reqRef);
+      const snap = await getDocFromServer(reqRef).catch(() => getDoc(reqRef));
       if (!snap.exists()) {
         setTeacherAccessRequest(null);
         setTeacherAccessState('unregistered');
@@ -1313,31 +1380,96 @@ export default function App() {
     }
   };
 
+  const loadAdminTeacherGovernanceData = useCallback(async () => {
+    if (!user || sessionKind !== 'teacher' || !isPrimaryAdmin) return;
+    const result = await fetchAuthenticatedJson<{
+      ok?: boolean;
+      requests?: TeacherAccessRequest[];
+      auditLogs?: TeacherApprovalAuditLog[];
+      keyStatusByUid?: Record<string, TeacherKeyPublicStatus>;
+    }>('/api/admin/teachers', { method: 'GET', timeoutMs: 15_000 });
+    if (result.ok && result.data?.ok) {
+      if (Array.isArray(result.data.requests)) {
+        setAdminTeacherRequests(result.data.requests);
+      }
+      if (Array.isArray(result.data.auditLogs)) {
+        setAdminTeacherAuditLogs(result.data.auditLogs);
+      }
+      if (result.data.keyStatusByUid) {
+        setAdminTeacherKeyStatusByUid(result.data.keyStatusByUid);
+      }
+    }
+  }, [user, sessionKind, isPrimaryAdmin]);
+
+  useEffect(() => {
+    if (!user || sessionKind !== 'teacher' || !isPrimaryAdmin) {
+      setAdminTeacherAuditLogs([]);
+      setAdminTeacherKeyStatusByUid({});
+      return;
+    }
+    void loadAdminTeacherGovernanceData();
+  }, [user?.uid, sessionKind, isPrimaryAdmin, loadAdminTeacherGovernanceData]);
+
   const handleUpdateTeacherRequestStatus = async (
     req: TeacherAccessRequest,
-    nextStatus: TeacherAccessStatus
+    nextStatus: TeacherAccessStatus,
+    customReason?: string
   ) => {
     if (!user || !isPrimaryAdmin) return;
     setProcessingTeacherUid(req.uid);
+    const reviewNote =
+      (customReason || '').trim() ||
+      (nextStatus === 'approved'
+        ? 'Đã được quản trị viên phê duyệt quyền Giáo viên.'
+        : nextStatus === 'rejected'
+          ? 'Yêu cầu cấp quyền chưa được phê duyệt.'
+          : 'Tài khoản đã được tạm khóa bởi quản trị viên.');
+
     try {
+      const apiResult = await fetchAuthenticatedJson<{
+        ok?: boolean;
+        auditEntry?: TeacherApprovalAuditLog;
+        error?: string;
+      }>(`/api/admin/teachers/${encodeURIComponent(req.uid)}/status`, {
+        method: 'POST',
+        body: { status: nextStatus, reviewNote },
+        timeoutMs: 15_000,
+      });
+
+      if (apiResult.ok && apiResult.data?.ok) {
+        if (apiResult.data.auditEntry) {
+          setAdminTeacherAuditLogs((prev) => [apiResult.data!.auditEntry!, ...prev].slice(0, 50));
+        }
+        await loadAdminTeacherGovernanceData();
+        showToast(
+          nextStatus === 'approved'
+            ? `Đã phê duyệt tài khoản giáo viên ${req.displayName} (${req.email}).`
+            : nextStatus === 'rejected'
+              ? `Đã từ chối yêu cầu của ${req.email}.`
+              : `Đã tạm khóa tài khoản của ${req.email}.`
+        );
+        return;
+      }
+
+      if (apiResult.code !== 'API_BACKEND_NOT_DEPLOYED') {
+        showToast(apiResult.error || 'Không thể cập nhật trạng thái giáo viên.', 'error');
+        return;
+      }
+
+      // Fallback chỉ dùng khi chạy tĩnh không có backend API
       const reqRef = doc(db, 'teacher_access_requests', req.uid);
       await updateDoc(reqRef, {
         status: nextStatus,
         approvedBy: user.email || user.uid,
-        reviewNote:
-          nextStatus === 'approved'
-            ? 'Đã được chủ ứng dụng phê duyệt quyền Giáo viên.'
-            : nextStatus === 'rejected'
-            ? 'Yêu cầu chưa được phê duyệt.'
-            : 'Quyền truy cập đã được tạm thu hồi bởi quản trị viên.',
+        reviewNote,
         updatedAt: serverTimestamp(),
       });
       showToast(
         nextStatus === 'approved'
           ? `Đã phê duyệt tài khoản giáo viên ${req.displayName} (${req.email}).`
           : nextStatus === 'rejected'
-          ? `Đã từ chối yêu cầu của ${req.email}.`
-          : `Đã thu hồi quyền truy cập của ${req.email}.`
+            ? `Đã từ chối yêu cầu của ${req.email}.`
+            : `Đã tạm khóa tài khoản của ${req.email}.`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `teacher_access_requests/${req.uid}`);
@@ -1423,6 +1555,49 @@ export default function App() {
     }
     setLuckyWheelAllowedRoles(['gvcn']);
   }, [user?.uid, classWorkspaceId]);
+
+  // Nạp ngưỡng cảnh báo sớm do GVCN cấu hình riêng theo tài khoản và lớp học
+  useEffect(() => {
+    if (!user?.uid || !classWorkspaceId) {
+      setEarlyWarningScoreThreshold(5.5);
+      setEarlyWarningMeritThreshold(95);
+      return;
+    }
+    try {
+      const storageKey = `gvcn360_early_warning_${user.uid}_${classWorkspaceId}`;
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { score?: number; merit?: number };
+        if (typeof parsed.score === 'number' && parsed.score >= 4 && parsed.score <= 8) {
+          setEarlyWarningScoreThreshold(parsed.score);
+        }
+        if (typeof parsed.merit === 'number' && parsed.merit >= 70 && parsed.merit <= 100) {
+          setEarlyWarningMeritThreshold(parsed.merit);
+        }
+        return;
+      }
+    } catch {
+      // Bỏ qua lỗi đọc localStorage
+    }
+    setEarlyWarningScoreThreshold(5.5);
+    setEarlyWarningMeritThreshold(95);
+  }, [user?.uid, classWorkspaceId]);
+
+  useEffect(() => {
+    if (!user?.uid || !classWorkspaceId) return;
+    try {
+      const storageKey = `gvcn360_early_warning_${user.uid}_${classWorkspaceId}`;
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          score: earlyWarningScoreThreshold,
+          merit: earlyWarningMeritThreshold,
+        })
+      );
+    } catch {
+      // Bỏ qua nếu môi trường giới hạn localStorage
+    }
+  }, [user?.uid, classWorkspaceId, earlyWarningScoreThreshold, earlyWarningMeritThreshold]);
 
   // Xóa sạch phiên nhập điểm tạm thời và nạp bảng liên kết Mã vnEdu theo đúng tài khoản & lớp hiện tại
   useEffect(() => {
@@ -2189,52 +2364,6 @@ export default function App() {
       showToast(`Đã chuyển sang không gian Lớp ${ws.className} (${ws.schoolYear})!`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/class_configs/active_workspace`);
-    }
-  };
-
-  const handleSeedSampleStudents = async () => {
-    if (!user || activeRoleId !== 'gvcn') {
-      showToast('Chỉ GVCN mới có quyền khởi tạo hồ sơ học sinh.', 'error');
-      return;
-    }
-    try {
-      for (const st of INITIAL_SAMPLE_STUDENTS) {
-        const stRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'students', st.code);
-        const piiRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'student_pii', st.code);
-        const stSnap = await getDoc(stRef);
-        if (!stSnap.exists()) {
-          await setDoc(stRef, {
-            ownerUid: user.uid,
-            code: st.code,
-            fullName: st.fullName,
-            gender: st.gender,
-            dob: formatDobToDmy(st.dob || ''),
-            team: Number(st.team),
-            role: st.role,
-            secondRole: '',
-            note: st.note || '',
-            meritPoints: 100,
-            attendancePresent: 0,
-            attendanceAbsent: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        const piiSnap = await getDoc(piiRef);
-        if (!piiSnap.exists()) {
-          await setDoc(piiRef, {
-            ownerUid: user.uid,
-            studentCode: st.code,
-            parentName: '',
-            parentPhone: st.parentPhone || '',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-      showToast('Đã khởi tạo 8 hồ sơ học sinh tiêu biểu (đủ 4 tổ & Ban cán sự) vào Firestore!');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/workspaces/${classWorkspaceId}/students`);
     }
   };
 
@@ -5990,33 +6119,38 @@ export default function App() {
     setIsGeneratingAiAnalysis(true);
     try {
       const summaryLines = students
-        .map((st) => {
-          const sc = subjectScores[`${st.code}_${activeSubjectSlug}`];
+        .map((st, idx) => {
+          const sc =
+            subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Học kỳ II')] ||
+            subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Học kỳ I')] ||
+            subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Cả năm')] ||
+            subjectScores[`${st.code}_${activeSubjectSlug}`];
           const g12 = grade12Profiles[st.code];
           const lockedWeeks = weeklySnapshots.map((w) => w.records?.[st.code]?.rank).filter(Boolean);
-          return `- ${st.fullName} (Tổ ${st.team}): ĐTB ${classConfig.subject}=${sc?.avg ?? 'Chưa có'}, Thi đua tuần đã chốt=[${lockedWeeks.join(',') || 'Chưa chốt'}], Nguyện vọng=${g12?.examBlock || 'Chưa cập nhật'}`;
+          const teamLabel = Number(st.team) >= 1 && Number(st.team) <= 4 ? `Tổ ${st.team}` : 'Chưa phân tổ';
+          return `- HS #${String(st.rosterOrder || idx + 1).padStart(2, '0')} (${teamLabel}): ĐTB ${classConfig.subject}=${sc?.avg ?? 'Chưa có'}, Thi đua tuần đã chốt=[${lockedWeeks.join(',') || 'Chưa chốt'}], Khối thi=${g12?.examBlock || 'Chưa cập nhật'}`;
         })
         .join('\n');
 
-      const prompt = `Bạn là trợ lý sư phạm cho GVCN ${classConfig.teacherName}, lớp ${classConfig.className}, trường ${classConfig.schoolName}.
+      const prompt = `Bạn là trợ lý sư phạm cho GVCN lớp ${classConfig.className}, trường ${classConfig.schoolName}.
 Phạm vi yêu cầu: ${aiAnalysisScope}.
-Dưới đây là DỮ LIỆU ĐÃ XÁC NHẬN (tuyệt đối không tự bịa thêm số liệu, không tự kết luận mức rèn luyện cuối kỳ thay giáo viên):
+Dưới đây là DỮ LIỆU TỔNG HỢP ĐÃ ẨN DANH (tuyệt đối không tự bịa thêm số liệu, không tự kết luận mức rèn luyện cuối kỳ thay giáo viên):
 - Sĩ số: ${stats.totalStudents} học sinh.
 - ĐTB môn ${classConfig.subject}: ${stats.avgSubjectScore ?? 'Chưa có'}.
 - Số tuần thi đua đã chốt: ${weeklySnapshots.length} tuần.
-Chi tiết từng học sinh:
+Chi tiết từng mã học sinh ẩn danh:
 ${summaryLines}
 
 Hãy viết báo cáo phân tích ngắn gọn, nhân văn bằng tiếng Việt gồm 3 mục:
 1. Điểm sáng và sự tiến bộ nổi bật của tập thể lớp.
-2. Nhóm học sinh cần quan tâm hỗ trợ học tập bộ môn hoặc ôn thi tốt nghiệp THPT (chỉ nêu đúng theo số liệu trên).
+2. Nhóm học sinh cần quan tâm hỗ trợ học tập bộ môn hoặc ôn thi tốt nghiệp THPT (chỉ nêu theo mã HS #xx đúng theo số liệu trên).
 3. Gợi ý 3 hoạt động sinh hoạt chủ nhiệm / phụ đạo thiết thực cho tuần tới.`;
 
       const headers = await getAuthBearerHeaders();
       const res = await fetch('/api/gemini/analyze', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, classId: classWorkspaceId }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -6526,7 +6660,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     showToast(`Đã xuất tệp ${filename}!`);
   };
 
-  // Thống kê tổng hợp
+  // Thống kê tổng hợp đồng bộ 100% với sĩ số lớp hiện tại, phân tổ, đa học kỳ vnEdu & ngưỡng cảnh báo sớm
   const stats = useMemo(() => {
     const totalStudents = students.length;
     const pendingTickets = tickets.filter((t) => t.status === 'pending');
@@ -6539,57 +6673,154 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
       .filter((t) => t.category === 'Chi quỹ')
       .reduce((sum, t) => sum + Number(t.amount || 0), 0);
 
-    const currentSubjectScores = Object.values(subjectScores).filter(
-      (s) => s.id && s.id.endsWith(`_${activeSubjectSlug}`) && typeof s.avg === 'number'
-    );
+    // Ánh xạ tối đa 1 bản ghi điểm bộ môn mới nhất cho mỗi học sinh hiện có (hỗ trợ cả HK2, HK1, Cả năm & mã cũ)
+    const resolveStudentSubjectScore = (st: StudentRecord): SubjectScoreRecord | undefined => {
+      const candidates = [
+        subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Học kỳ II')],
+        subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Học kỳ I')],
+        subjectScores[getVneduScoreDocId(st.code, activeSubjectSlug, 'Cả năm')],
+        subjectScores[`${st.code}_${activeSubjectSlug}`],
+      ].filter((rec): rec is SubjectScoreRecord => Boolean(rec));
+      if (candidates.length === 0) return undefined;
+      return candidates.find((rec) => typeof rec.avg === 'number') || candidates[0];
+    };
+
+    const validScores: number[] = [];
+    let gioi = 0;
+    let kha = 0;
+    let trungBinh = 0;
+    let canHoTro = 0;
+    let unscored = 0;
+    let zeroScore = 0;
+    let invalidScore = 0;
+    let decliningCount = 0;
+    let improvingCount = 0;
+
+    const studentScoreMap = new Map<string, SubjectScoreRecord | undefined>();
+    const studentTrendMap = new Map<string, 'declining' | 'improving' | 'stable'>();
+
+    for (const st of students) {
+      const sc = resolveStudentSubjectScore(st);
+      studentScoreMap.set(st.id, sc);
+
+      if (!sc || sc.avg === null || sc.avg === undefined) {
+        unscored++;
+        studentTrendMap.set(st.id, 'stable');
+        continue;
+      }
+
+      const avgVal = Number(sc.avg);
+      if (Number.isNaN(avgVal) || avgVal < 0 || avgVal > 10) {
+        invalidScore++;
+        studentTrendMap.set(st.id, 'stable');
+        continue;
+      }
+
+      validScores.push(avgVal);
+      if (avgVal === 0) zeroScore++;
+      if (avgVal >= 8.0) gioi++;
+      else if (avgVal >= 6.5) kha++;
+      else if (avgVal >= 5.0) trungBinh++;
+      else canHoTro++;
+
+      // Đánh giá xu hướng tiến bộ / giảm điểm từ CK vs GK hoặc GK vs TB TX
+      const txList = [sc.tx1, sc.tx2].filter(
+        (v): v is number => typeof v === 'number' && !Number.isNaN(v) && v >= 0 && v <= 10
+      );
+      const txMean = txList.length > 0 ? txList.reduce((a, b) => a + b, 0) / txList.length : null;
+      let delta: number | null = null;
+      if (typeof sc.ck === 'number' && typeof sc.gk === 'number') {
+        delta = sc.ck - sc.gk;
+      } else if (typeof sc.gk === 'number' && txMean !== null) {
+        delta = sc.gk - txMean;
+      }
+      if (delta !== null && delta <= -1.0) {
+        decliningCount++;
+        studentTrendMap.set(st.id, 'declining');
+      } else if (delta !== null && delta >= 1.0) {
+        improvingCount++;
+        studentTrendMap.set(st.id, 'improving');
+      } else {
+        studentTrendMap.set(st.id, 'stable');
+      }
+    }
+
     const avgSubjectScore =
-      currentSubjectScores.length > 0
-        ? (
-            currentSubjectScores.reduce((sum, s) => sum + Number(s.avg || 0), 0) /
-            currentSubjectScores.length
-          ).toFixed(2)
+      validScores.length > 0
+        ? (validScores.reduce((sum, v) => sum + v, 0) / validScores.length).toFixed(2)
         : null;
 
+    const assignedTeamCount = students.filter(
+      (s) => Number(s.team) >= 1 && Number(s.team) <= 4
+    ).length;
+    const unassignedTeamCount = totalStudents - assignedTeamCount;
+
     const latestLocked = weeklySnapshots.length > 0 ? weeklySnapshots[weeklySnapshots.length - 1] : null;
+    const latestLockedWeekLabel = latestLocked ? latestLocked.weekLabel : null;
+    const latestLockedTotal = latestLocked
+      ? (latestLocked.teamStats || []).reduce((sum, t) => sum + Number(t.lockedSize || 0), 0)
+      : null;
+
     const teamStandings = [1, 2, 3, 4]
       .map((teamNum) => {
         const members = students.filter((s) => Number(s.team) === teamNum);
         const lockedTeamInfo = latestLocked?.teamStats?.find((t) => t.team === teamNum);
         return {
           team: teamNum,
-          memberCount: lockedTeamInfo ? lockedTeamInfo.lockedSize : members.length,
+          memberCount: members.length,
+          currentMemberCount: members.length,
+          lockedMemberCount: lockedTeamInfo ? Number(lockedTeamInfo.lockedSize) : null,
           countA: lockedTeamInfo ? lockedTeamInfo.countA : 0,
           countB: lockedTeamInfo ? lockedTeamInfo.countB : 0,
           countC: lockedTeamInfo ? lockedTeamInfo.countC : 0,
           rateA: lockedTeamInfo ? lockedTeamInfo.rateA : 0,
         };
       })
-      .sort((a, b) => b.rateA - a.rateA);
+      .sort((a, b) => b.rateA - a.rateA || a.team - b.team);
 
     const scoreDistribution = {
-      gioi: currentSubjectScores.filter((s) => (s.avg ?? 0) >= 8.0).length,
-      kha: currentSubjectScores.filter((s) => (s.avg ?? 0) >= 6.5 && (s.avg ?? 0) < 8.0).length,
-      trungBinh: currentSubjectScores.filter((s) => (s.avg ?? 0) >= 5.0 && (s.avg ?? 0) < 6.5).length,
-      canHoTro: currentSubjectScores.filter((s) => (s.avg ?? 0) < 5.0).length,
+      gioi,
+      kha,
+      trungBinh,
+      canHoTro,
+      unscored,
+      zeroScore,
+      invalidScore,
+      decliningCount,
+      improvingCount,
     };
 
     const earlyWarnings = students
-      .filter((st) => {
-        const sc = subjectScores[`${st.code}_${activeSubjectSlug}`];
-        const lowMerit = Number(st.meritPoints ?? 100) < 95;
-        const lowScore = sc && typeof sc.avg === 'number' && sc.avg < 5.5;
-        return lowMerit || lowScore;
-      })
       .map((st) => {
-        const sc = subjectScores[`${st.code}_${activeSubjectSlug}`];
+        const sc = studentScoreMap.get(st.id);
+        const trend = studentTrendMap.get(st.id);
         const reasons: string[] = [];
-        if (Number(st.meritPoints ?? 100) < 95) reasons.push(`Điểm rèn luyện ${st.meritPoints}đ`);
-        if (sc && typeof sc.avg === 'number' && sc.avg < 5.5) reasons.push(`ĐTB ${classConfig.subject}: ${sc.avg}`);
+        const meritVal = Number(st.meritPoints ?? 100);
+        if (meritVal < earlyWarningMeritThreshold) {
+          reasons.push(`Rèn luyện ${meritVal}đ (< ${earlyWarningMeritThreshold})`);
+        }
+        if (sc && typeof sc.avg === 'number' && !Number.isNaN(sc.avg)) {
+          if (sc.avg < 0 || sc.avg > 10) {
+            reasons.push(`Điểm bất thường (${sc.avg})`);
+          } else if (sc.avg < earlyWarningScoreThreshold) {
+            reasons.push(
+              `ĐTB ${classConfig.subject}: ${sc.avg.toFixed(1)} (< ${earlyWarningScoreThreshold.toFixed(1)})`
+            );
+          }
+        }
+        if (trend === 'declining') {
+          reasons.push('Xu hướng giảm điểm');
+        }
         return { ...st, reasons };
-      });
+      })
+      .filter((w) => w.reasons.length > 0);
 
     return {
       totalStudents,
+      assignedTeamCount,
+      unassignedTeamCount,
+      latestLockedWeekLabel,
+      latestLockedTotal,
       pendingCount: pendingTickets.length,
       approvedCount: approvedTickets.length,
       fundBalance: Number(classConfig.fundBalance || 0),
@@ -6597,12 +6828,22 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
       totalExpense,
       approvedFundTickets,
       avgSubjectScore,
-      scoredStudentsCount: currentSubjectScores.length,
+      scoredStudentsCount: validScores.length,
       teamStandings,
       scoreDistribution,
       earlyWarnings,
     };
-  }, [students, tickets, classConfig.fundBalance, classConfig.subject, subjectScores, activeSubjectSlug, weeklySnapshots]);
+  }, [
+    students,
+    tickets,
+    classConfig.fundBalance,
+    classConfig.subject,
+    subjectScores,
+    activeSubjectSlug,
+    weeklySnapshots,
+    earlyWarningScoreThreshold,
+    earlyWarningMeritThreshold,
+  ]);
 
   const filteredStudents = useMemo(() => {
     const q = searchStudent.toLowerCase().trim();
@@ -6612,7 +6853,12 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
         (s.fullName || '').toLowerCase().includes(q) ||
         (s.code || '').toLowerCase().includes(q) ||
         (s.moetCode || '').toLowerCase().includes(q);
-      const matchTeam = filterTeam === 'all' || String(s.team) === String(filterTeam);
+      const matchTeam =
+        filterTeam === 'all'
+          ? true
+          : filterTeam === '0'
+            ? !(Number(s.team) >= 1 && Number(s.team) <= 4)
+            : String(s.team) === String(filterTeam);
       return matchSearch && matchTeam;
     });
   }, [students, searchStudent, filterTeam]);
@@ -6737,6 +6983,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               setGeminiStep2DismissedUid(user.uid);
             }
           }}
+          onReloadStatus={reloadTeacherGeminiKeyStatus}
           onContinueWithoutAi={() => setGeminiStep2DismissedUid(user.uid)}
           onSignOut={() => void handleSignOut()}
           onToast={showToast}
@@ -7075,17 +7322,25 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
                 type="button"
                 onClick={() => setShowGeminiKeyModal(true)}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all ${
-                  geminiKeyStatus.connected
-                    ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
-                    : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                  geminiKeyStatus.loadError
+                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-800'
+                    : geminiKeyStatus.connected && geminiKeyStatus.liveVerifiedInSession
+                      ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                      : geminiKeyStatus.connected
+                        ? 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-900'
+                        : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
                 }`}
                 title="Quản lý Gemini API key cá nhân của giáo viên"
               >
                 <KeyRound className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  {geminiKeyStatus.connected
-                    ? `Gemini AI cá nhân: Đã kết nối (${geminiKeyStatus.maskedHint})`
-                    : 'Gemini AI cá nhân: Chưa kết nối'}
+                  {geminiKeyStatus.loadError
+                    ? 'Gemini AI cá nhân: Không thể tải trạng thái'
+                    : geminiKeyStatus.connected && geminiKeyStatus.liveVerifiedInSession
+                      ? `Gemini AI cá nhân: Đã kiểm tra kết nối (${geminiKeyStatus.maskedHint})`
+                      : geminiKeyStatus.connected
+                        ? `Gemini AI: Đã lưu key (${geminiKeyStatus.maskedHint}) – Chưa kiểm tra`
+                        : 'Gemini AI cá nhân: Chưa kết nối'}
                 </span>
               </button>
               <label htmlFor="role-select" className="text-xs text-slate-500 hidden sm:inline">
@@ -7107,8 +7362,9 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
           )}
         </div>
 
-        {/* Nội dung phân hệ */}
+        {/* Nội dung phân hệ — bọc ErrorBoundary nội tuyến để lỗi 1 phân hệ không gây trắng trang */}
         <div className="p-4 md:p-8 max-w-7xl w-full mx-auto space-y-6">
+          <ErrorBoundary variant="inline" resetKey={activeTab} sectionName={`Phân hệ "${activeTab}"`}>
           {/* Không gian làm việc chuyên biệt dành riêng cho Lớp trưởng */}
           {isRealMonitor && officerMembership && activeTab === 'monitor_overview' && (
             <MonitorOverviewTab
@@ -7171,10 +7427,17 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               activeRoleId={activeRoleId}
               students={students}
               stats={stats}
+              earlyWarningScoreThreshold={earlyWarningScoreThreshold}
+              setEarlyWarningScoreThreshold={setEarlyWarningScoreThreshold}
+              earlyWarningMeritThreshold={earlyWarningMeritThreshold}
+              setEarlyWarningMeritThreshold={setEarlyWarningMeritThreshold}
               weeklySnapshotsCount={weeklySnapshots.length}
               auditLogs={auditLogs}
               onNavigate={setActiveTab}
-              onSeedSampleStudents={handleSeedSampleStudents}
+              onNavigateUnassignedStudents={() => {
+                setFilterTeam('0');
+                setActiveTab('students');
+              }}
             />
           )}
 
@@ -7193,7 +7456,6 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               setSearchStudent={setSearchStudent}
               filterTeam={filterTeam}
               setFilterTeam={setFilterTeam}
-              onSeedSampleStudents={handleSeedSampleStudents}
               onOpenRosterOrderModal={
                 !isRealOfficer && activeRoleId === 'gvcn'
                   ? () => setShowRosterOrderModal(true)
@@ -7619,6 +7881,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
           {!isRealOfficer && activeTab === 'parent_comm' && (
             <PedagogicalAssistantTab
+              classWorkspaceId={classWorkspaceId}
               classConfig={classConfig}
               students={students}
               studentPii={studentPiiMap}
@@ -7658,7 +7921,12 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               activeRoleId={activeRoleId}
               onSelectRole={handleSelectRole}
               isPrimaryAdmin={isPrimaryAdmin}
+              adminConfigMissing={adminConfigMissing}
+              currentUserUid={user.uid}
               teacherRequests={adminTeacherRequests}
+              teacherApprovalAuditLogs={adminTeacherAuditLogs}
+              teacherKeyStatusByUid={adminTeacherKeyStatusByUid}
+              onRefreshAdminTeachers={loadAdminTeacherGovernanceData}
               onUpdateTeacherRequestStatus={handleUpdateTeacherRequestStatus}
               processingTeacherUid={processingTeacherUid}
               classConfig={classConfig}
@@ -7692,6 +7960,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               classLabel={classConfig.className ? `Lớp ${classConfig.className}` : undefined}
               keyStatus={geminiKeyStatus}
               onStatusUpdated={setGeminiKeyStatus}
+              onReloadStatus={reloadTeacherGeminiKeyStatus}
               onToast={showToast}
             />
           )}
@@ -7709,6 +7978,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onSwitchWorkspace={handleSwitchWorkspace}
             />
           )}
+          </ErrorBoundary>
         </div>
       </main>
 
@@ -7824,6 +8094,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
           classLabel={classConfig.className ? `Lớp ${classConfig.className}` : undefined}
           keyStatus={geminiKeyStatus}
           onStatusUpdated={setGeminiKeyStatus}
+          onReloadStatus={reloadTeacherGeminiKeyStatus}
           onClose={() => setShowGeminiKeyModal(false)}
           onToast={showToast}
         />
