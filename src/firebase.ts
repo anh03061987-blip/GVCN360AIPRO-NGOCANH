@@ -186,9 +186,35 @@ export async function fetchAuthenticatedJson<T>(
 
   const executeOnce = async (
     forceRefresh: boolean,
-    omitAuthorizationHeader = false
+    optionsOverride: { omitAuthorizationHeader?: boolean; tokenInBodyOnly?: boolean } = {}
   ): Promise<Response> => {
-    const headers = await getAuthBearerHeaders(forceRefresh, { omitAuthorizationHeader });
+    let headers: Record<string, string>;
+    let bodyToSend = serializedBody;
+
+    if (optionsOverride.tokenInBodyOnly && method === 'POST') {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new AuthSessionError(
+          'SESSION_EXPIRED',
+          'Phiên đăng nhập Google/Firebase đã hết hạn. Vui lòng đăng nhập lại.'
+        );
+      }
+      const idToken = await currentUser.getIdToken(forceRefresh);
+      headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      const baseObj =
+        options.body && typeof options.body === 'object' && !Array.isArray(options.body)
+          ? (options.body as Record<string, unknown>)
+          : {};
+      bodyToSend = JSON.stringify({ ...baseObj, __firebaseIdToken: idToken });
+    } else {
+      headers = await getAuthBearerHeaders(forceRefresh, {
+        omitAuthorizationHeader: optionsOverride.omitAuthorizationHeader,
+      });
+    }
+
     const controller = new AbortController();
     let timedOut = false;
     const timer = window.setTimeout(() => {
@@ -199,7 +225,7 @@ export async function fetchAuthenticatedJson<T>(
       return await fetch(url, {
         method,
         headers,
-        body: serializedBody,
+        body: bodyToSend,
         credentials: 'same-origin',
         cache: 'no-store',
         signal: controller.signal,
@@ -218,8 +244,9 @@ export async function fetchAuthenticatedJson<T>(
 
   let resp: Response;
   let usedOmitAuth = shouldAvoidStandardAuthorizationHeader();
+  let usedTokenInBodyOnly = false;
   try {
-    resp = await executeOnce(false, usedOmitAuth);
+    resp = await executeOnce(false, { omitAuthorizationHeader: usedOmitAuth });
     // Nếu reverse proxy (Cloud Run / IAP / WAF) chặn header Authorization: Bearer bằng HTTP 403 không phải JSON,
     // thử lại ngay 1 lần chỉ với X-Firebase-Auth
     if (
@@ -228,11 +255,24 @@ export async function fetchAuthenticatedJson<T>(
       !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
     ) {
       usedOmitAuth = true;
-      resp = await executeOnce(false, true);
+      resp = await executeOnce(false, { omitAuthorizationHeader: true });
+    }
+    // Nếu proxy vẫn chặn cả header tùy chỉnh trên POST bằng HTTP 403 không phải JSON,
+    // thử lại 1 lần chỉ với Content-Type: application/json và gửi token trong JSON body
+    if (
+      resp.status === 403 &&
+      method === 'POST' &&
+      !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
+    ) {
+      usedTokenInBodyOnly = true;
+      resp = await executeOnce(false, { tokenInBodyOnly: true });
     }
     if (resp.status === 401) {
       // Thử làm mới Firebase ID Token 1 lần trước khi báo phiên hết hạn
-      resp = await executeOnce(true, usedOmitAuth);
+      resp = await executeOnce(true, {
+        omitAuthorizationHeader: usedOmitAuth,
+        tokenInBodyOnly: usedTokenInBodyOnly,
+      });
     }
   } catch (err) {
     if (err instanceof AuthSessionError) {
@@ -291,6 +331,7 @@ export async function fetchAuthenticatedJson<T>(
         snippet = '';
       }
       let healthDiag = 'unknown';
+      let postHealthDiag = 'unknown';
       try {
         const healthCtrl = new AbortController();
         const healthTimer = window.setTimeout(() => healthCtrl.abort(), 4_000);
@@ -303,6 +344,17 @@ export async function fetchAuthenticatedJson<T>(
           });
           const hType = (hResp.headers.get('content-type') || '').toLowerCase();
           healthDiag = `${hResp.status} ${hType.includes('application/json') ? 'JSON' : hType || 'non-JSON'}`;
+
+          const pResp = await fetch('/api/health', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: healthCtrl.signal,
+          });
+          const pType = (pResp.headers.get('content-type') || '').toLowerCase();
+          postHealthDiag = `${pResp.status} ${pType.includes('application/json') ? 'JSON' : pType || 'non-JSON'}`;
         } finally {
           window.clearTimeout(healthTimer);
         }
@@ -315,7 +367,8 @@ export async function fetchAuthenticatedJson<T>(
         `Host=${hostInfo}`,
         `Route=${url}`,
         `Type=${contentType || 'none'}`,
-        `Health=${healthDiag}`,
+        `GETHealth=${healthDiag}`,
+        `POSTHealth=${postHealthDiag}`,
         snippet ? `Body="${snippet}"` : '',
       ]
         .filter(Boolean)

@@ -6974,7 +6974,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
         <GeminiKeySetupPanel
           mode="step2_screen"
           teacherEmail={user.email || ''}
-          teacherName={classConfig.teacherName || user.displayName || 'GVCN'}
+          teacherName={user.displayName || user.email || classConfig.teacherName || 'Giáo viên'}
           classLabel={classConfig.className ? `Lớp ${classConfig.className}` : undefined}
           keyStatus={geminiKeyStatus}
           onStatusUpdated={(next) => {
@@ -7956,7 +7956,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             <GeminiKeySetupPanel
               mode="tab"
               teacherEmail={user.email || ''}
-              teacherName={classConfig.teacherName || user.displayName || 'GVCN'}
+              teacherName={user.displayName || user.email || classConfig.teacherName || 'Giáo viên'}
               classLabel={classConfig.className ? `Lớp ${classConfig.className}` : undefined}
               keyStatus={geminiKeyStatus}
               onStatusUpdated={setGeminiKeyStatus}
@@ -8090,7 +8090,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
         <GeminiKeySetupPanel
           mode="modal"
           teacherEmail={user.email || ''}
-          teacherName={classConfig.teacherName || user.displayName || 'GVCN'}
+          teacherName={user.displayName || user.email || classConfig.teacherName || 'Giáo viên'}
           classLabel={classConfig.className ? `Lớp ${classConfig.className}` : undefined}
           keyStatus={geminiKeyStatus}
           onStatusUpdated={setGeminiKeyStatus}

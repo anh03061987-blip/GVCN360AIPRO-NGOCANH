@@ -187,6 +187,9 @@ export function GeminiKeySetupPanel({
   } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const personalApiKeyUrl = teacherEmail
+    ? `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(teacherEmail)}&continue=${encodeURIComponent(GEMINI_API_KEY_URL)}`
+    : `https://accounts.google.com/AccountChooser?continue=${encodeURIComponent(GEMINI_API_KEY_URL)}`;
 
   useEffect(() => {
     if (keyStatus.connected) {
@@ -704,14 +707,24 @@ export function GeminiKeySetupPanel({
 
           <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
             <a
-              href={GEMINI_API_KEY_URL}
+              href={personalApiKeyUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full py-2.5 px-4 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
             >
               <ExternalLink className="w-4 h-4 shrink-0" />
-              <span>LẤY GEMINI API KEY</span>
+              <span>LẤY GEMINI API KEY CỦA BẠN</span>
             </a>
+            <div className="text-xs text-slate-700 leading-relaxed">
+              <strong>Lưu ý:</strong> Nút trên sẽ mở Google AI Studio theo{' '}
+              <strong>chính tài khoản Google của bạn</strong>
+              {teacherEmail ? (
+                <>
+                  {' '}(<code className="font-mono font-semibold text-[#102744]">{teacherEmail}</code>)
+                </>
+              ) : null}
+              . Mỗi người dùng tự tạo và dùng API key riêng, <strong>không dùng chung khóa của quản trị viên / chủ ứng dụng</strong>.
+            </div>
             <div className="text-xs text-slate-600 break-all">
               Đường dẫn chính thức Google AI Studio:{' '}
               <a
@@ -731,7 +744,7 @@ export function GeminiKeySetupPanel({
                 1
               </span>
               <span>
-                Bấm nút <strong>“LẤY GEMINI API KEY”</strong> ở trên để mở trang{' '}
+                Bấm nút <strong>“LẤY GEMINI API KEY CỦA BẠN”</strong> ở trên để mở trang{' '}
                 <strong>Google AI Studio</strong> (<code className="text-[#0C9BA6]">aistudio.google.com/apikey</code>).
               </span>
             </li>
@@ -740,7 +753,13 @@ export function GeminiKeySetupPanel({
                 2
               </span>
               <span>
-                Đăng nhập bằng <strong>tài khoản Google cá nhân của thầy/cô</strong> (nên dùng cùng tài khoản Google vừa đăng nhập ứng dụng).
+                Chọn/đăng nhập đúng <strong>tài khoản Google cá nhân của chính bạn</strong>
+                {teacherEmail ? (
+                  <>
+                    {' '}(<code className="bg-slate-100 px-1 rounded font-semibold">{teacherEmail}</code>)
+                  </>
+                ) : null}
+                . Nếu trình duyệt đang đăng nhập sẵn tài khoản Google của người khác, hãy chuyển sang tài khoản của bạn trước khi tạo khóa.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
@@ -748,7 +767,7 @@ export function GeminiKeySetupPanel({
                 3
               </span>
               <span>
-                Chọn nút <strong>“Create API key”</strong> (Tạo khóa API), chọn hoặc tạo dự án Google Cloud theo hướng dẫn trên màn hình.
+                Chọn nút <strong>“Create API key”</strong> (Tạo khóa API) trong dự án Google Cloud cá nhân của bạn theo hướng dẫn trên màn hình.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
@@ -756,7 +775,7 @@ export function GeminiKeySetupPanel({
                 4
               </span>
               <span>
-                Bấm <strong>“Copy”</strong> để sao chép chuỗi API key (thường bắt đầu bằng{' '}
+                Bấm <strong>“Copy”</strong> để sao chép chuỗi API key cá nhân của bạn (thường bắt đầu bằng{' '}
                 <code className="bg-slate-100 px-1 rounded">AIza...</code>), quay lại màn hình này dán vào ô nhập bên phải, bấm{' '}
                 <strong>“KIỂM TRA KẾT NỐI”</strong> rồi bấm <strong>“LƯU AN TOÀN”</strong>.
               </span>
@@ -804,7 +823,7 @@ export function GeminiKeySetupPanel({
                   htmlFor="teacher-gemini-api-key-input"
                   className="block text-xs font-bold text-slate-700"
                 >
-                  Gemini API key cá nhân của {teacherName || teacherEmail}
+                  Gemini API key cá nhân của bạn ({teacherEmail || teacherName || 'tài khoản đang đăng nhập'})
                 </label>
                 <div className="relative flex items-center">
                   <input

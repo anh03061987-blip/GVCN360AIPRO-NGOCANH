@@ -165,6 +165,16 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     });
   });
 
+  app.post('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      method: 'POST',
+      service: 'gvcn-360-ai-pro-api',
+      version: APP_VERSION,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   function createResponseDisconnectController(res: Response): {
     signal: AbortSignal;
     cleanup: () => void;
@@ -377,17 +387,22 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         idToken = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
       } else if (authHeader.startsWith('Bearer ')) {
         idToken = authHeader.slice(7).trim();
-      } else {
-        res.status(401).json({
-          error: 'Yêu cầu đăng nhập tài khoản Giáo viên hợp lệ để sử dụng chức năng này.',
-          code: 'UNAUTHENTICATED',
-        });
-        return null;
+      } else if (
+        req.body &&
+        typeof req.body === 'object' &&
+        typeof (req.body as Record<string, unknown>).__firebaseIdToken === 'string'
+      ) {
+        idToken = String((req.body as Record<string, unknown>).__firebaseIdToken).trim();
+      }
+
+      // Luôn xóa trường token nội bộ khỏi req.body trước khi đi vào route xử lý
+      if (req.body && typeof req.body === 'object' && '__firebaseIdToken' in req.body) {
+        delete (req.body as Record<string, unknown>).__firebaseIdToken;
       }
 
       if (!idToken) {
         res.status(401).json({
-          error: 'Thiếu mã xác thực phiên đăng nhập (Firebase ID token).',
+          error: 'Yêu cầu đăng nhập tài khoản Giáo viên hợp lệ để sử dụng chức năng này.',
           code: 'UNAUTHENTICATED',
         });
         return null;
