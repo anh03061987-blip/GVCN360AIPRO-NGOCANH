@@ -102,6 +102,23 @@ function isAllowedCorsOrigin(origin: string, reqHost: string): boolean {
   }
 }
 
+function extractIncomingApiKey(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const record = body as { apiKey?: unknown; apiKeyEncoded?: unknown };
+  if (typeof record.apiKey === 'string' && record.apiKey.trim()) {
+    return record.apiKey.trim();
+  }
+  if (typeof record.apiKeyEncoded === 'string' && record.apiKeyEncoded.trim()) {
+    try {
+      const decoded = Buffer.from(record.apiKeyEncoded.trim(), 'base64').toString('utf8').trim();
+      if (decoded) return decoded;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 export function createApiApp(options?: ApiAppOptions): express.Express {
   const verifyIdTokenFn = options?.verifyIdToken ?? ((token: string) => adminAuth.verifyIdToken(token));
   const app = express();
@@ -1162,7 +1179,13 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
 
       try {
         const authUser = req.authUser!;
-        const { apiKey, useSaved } = (req.body || {}) as { apiKey?: string; useSaved?: boolean };
+        const body = (req.body || {}) as {
+          apiKey?: string;
+          apiKeyEncoded?: string;
+          useSaved?: boolean;
+        };
+        const apiKey = extractIncomingApiKey(body);
+        const { useSaved } = body;
 
         let keyToTest = '';
         if (useSaved === true && (!apiKey || !apiKey.trim())) {
@@ -1279,7 +1302,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     async (req: AuthenticatedRequest, res) => {
       try {
         const authUser = req.authUser!;
-        const { apiKey } = (req.body || {}) as { apiKey?: string };
+        const apiKey = extractIncomingApiKey(req.body);
 
         if (isProductionRuntime() && !isUsingDedicatedVaultSecret()) {
           res.status(503).json({

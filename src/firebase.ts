@@ -277,13 +277,55 @@ export async function fetchAuthenticatedJson<T>(
       };
     }
     if (resp.status === 403) {
+      let snippet = '';
+      try {
+        const rawBody = await resp.text();
+        snippet = rawBody
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 140);
+      } catch {
+        snippet = '';
+      }
+      let healthDiag = 'unknown';
+      try {
+        const healthCtrl = new AbortController();
+        const healthTimer = window.setTimeout(() => healthCtrl.abort(), 4_000);
+        try {
+          const hResp = await fetch('/api/health', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: healthCtrl.signal,
+          });
+          const hType = (hResp.headers.get('content-type') || '').toLowerCase();
+          healthDiag = `${hResp.status} ${hType.includes('application/json') ? 'JSON' : hType || 'non-JSON'}`;
+        } finally {
+          window.clearTimeout(healthTimer);
+        }
+      } catch {
+        healthDiag = 'unreachable';
+      }
+      const hostInfo =
+        typeof window !== 'undefined' && window.location?.host ? window.location.host : 'unknown';
+      const diagSummary = [
+        `Host=${hostInfo}`,
+        `Route=${url}`,
+        `Type=${contentType || 'none'}`,
+        `Health=${healthDiag}`,
+        snippet ? `Body="${snippet}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
       return {
         ok: false,
         status: resp.status,
         data: null,
         code: 'SERVER_HTTP_403',
-        error:
-          'Yêu cầu tới máy chủ API bị lớp bảo vệ/proxy chặn (HTTP 403 không phải JSON). Nếu đang mở bản Vercel Preview có bật Deployment Protection hoặc phiên xem trước đã hết hạn, hãy tải lại trang hoặc tắt Vercel Authentication cho đường dẫn /api.',
+        error: `Yêu cầu tới máy chủ API bị lớp bảo vệ/proxy chặn (HTTP 403 không phải JSON). [${diagSummary}]`,
       };
     }
     return {

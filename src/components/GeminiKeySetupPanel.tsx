@@ -131,6 +131,19 @@ interface GeminiKeySetupPanelProps {
 
 const GEMINI_API_KEY_URL = 'https://aistudio.google.com/apikey';
 
+function encodeKeyForTransport(rawKey: string): string {
+  try {
+    const bytes = new TextEncoder().encode(rawKey);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(binary);
+  } catch {
+    return window.btoa(unescape(encodeURIComponent(rawKey)));
+  }
+}
+
 function formatTimestampVi(ms: number | null): string {
   if (!ms || !Number.isFinite(ms)) return '—';
   try {
@@ -242,7 +255,7 @@ export function GeminiKeySetupPanel({
         configuredModel?: string;
       }>('/api/teacher/gemini-key/test', {
         method: 'POST',
-        body: trimmed ? { apiKey: trimmed } : { useSaved: true },
+        body: trimmed ? { apiKeyEncoded: encodeKeyForTransport(trimmed) } : { useSaved: true },
         timeoutMs: 30_000,
       });
 
@@ -309,7 +322,7 @@ export function GeminiKeySetupPanel({
         error?: string;
       }>('/api/teacher/gemini-key/save', {
         method: 'POST',
-        body: { apiKey: trimmed },
+        body: { apiKeyEncoded: encodeKeyForTransport(trimmed) },
         timeoutMs: 30_000,
       });
 

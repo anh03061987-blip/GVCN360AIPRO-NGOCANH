@@ -510,8 +510,14 @@ async function main() {
     // TEST 06
     await runTest('TEST 06', 'Giáo viên nhập Gemini API key hợp lệ -> kiểm tra, mã hóa AES-256-GCM và lưu an toàn', async () => {
       geminiMockMode = 'ok';
+      const testEncoded = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKeyEncoded: Buffer.from(VALID_KEY_A, 'utf8').toString('base64'),
+      });
+      assert.equal(testEncoded.status, 200);
+      assert.equal(testEncoded.json.valid, true);
+
       const saveRes = await api('POST', '/api/teacher/gemini-key/save', 'tok-teacher-a', {
-        apiKey: VALID_KEY_A,
+        apiKeyEncoded: Buffer.from(VALID_KEY_A, 'utf8').toString('base64'),
       });
       assert.equal(saveRes.status, 200);
       assert.equal(saveRes.json.connected, true);
