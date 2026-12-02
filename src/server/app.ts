@@ -120,7 +120,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       res.setHeader('Access-Control-Allow-Origin', origin.trim());
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Firebase-Auth');
       res.setHeader('Access-Control-Max-Age', '600');
     }
 
@@ -346,8 +346,21 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     authVerifyMs: number;
   } | null> {
     try {
+      const rawCustomHeader = req.headers['x-firebase-auth'];
+      const customHeader = Array.isArray(rawCustomHeader)
+        ? rawCustomHeader[0] || ''
+        : typeof rawCustomHeader === 'string'
+          ? rawCustomHeader
+          : '';
       const authHeader = req.headers.authorization || '';
-      if (!authHeader.startsWith('Bearer ')) {
+
+      let idToken = '';
+      if (customHeader.trim()) {
+        const trimmed = customHeader.trim();
+        idToken = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
+      } else if (authHeader.startsWith('Bearer ')) {
+        idToken = authHeader.slice(7).trim();
+      } else {
         res.status(401).json({
           error: 'Yêu cầu đăng nhập tài khoản Giáo viên hợp lệ để sử dụng chức năng này.',
           code: 'UNAUTHENTICATED',
@@ -355,7 +368,6 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         return null;
       }
 
-      const idToken = authHeader.slice(7).trim();
       if (!idToken) {
         res.status(401).json({
           error: 'Thiếu mã xác thực phiên đăng nhập (Firebase ID token).',

@@ -427,6 +427,16 @@ async function main() {
       assert.equal(verifyAdmin.json.isAdmin, true);
       assert.equal(verifyAdmin.json.approved, true);
 
+      // Xác minh header X-Firebase-Auth hoạt động độc lập (không cần Authorization: Bearer, tránh proxy Cloud Run trả 403 HTML)
+      const customHeaderRes = await originalFetch(`${baseUrl}/api/auth/verify`, {
+        method: 'GET',
+        headers: { 'X-Firebase-Auth': 'tok-admin', Accept: 'application/json' },
+      });
+      assert.equal(customHeaderRes.status, 200);
+      const customHeaderJson = (await customHeaderRes.json()) as Record<string, unknown>;
+      assert.equal(customHeaderJson.isAdmin, true);
+      assert.equal(customHeaderJson.approved, true);
+
       const prevAdminUids = process.env.ADMIN_UIDS;
       process.env.ADMIN_UIDS = '';
       try {

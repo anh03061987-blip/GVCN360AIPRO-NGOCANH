@@ -111,7 +111,20 @@ export class AuthSessionError extends Error {
   }
 }
 
-export async function getAuthBearerHeaders(forceRefresh = false): Promise<Record<string, string>> {
+function shouldAvoidStandardAuthorizationHeader(): boolean {
+  if (typeof window === 'undefined' || !window.location?.hostname) return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.run.app') ||
+    host.endsWith('.ai.studio') ||
+    host.endsWith('.googleusercontent.com')
+  );
+}
+
+export async function getAuthBearerHeaders(
+  forceRefresh = false,
+  options?: { omitAuthorizationHeader?: boolean }
+): Promise<Record<string, string>> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
     throw new AuthSessionError(
@@ -127,11 +140,17 @@ export async function getAuthBearerHeaders(forceRefresh = false): Promise<Record
         'Không thể lấy mã xác thực phiên đăng nhập (Firebase ID Token). Vui lòng đăng nhập lại.'
       );
     }
-    return {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
-      Authorization: `Bearer ${idToken}`,
+      'X-Firebase-Auth': idToken,
     };
+    const omitAuth =
+      options?.omitAuthorizationHeader === true || shouldAvoidStandardAuthorizationHeader();
+    if (!omitAuth) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+    return headers;
   } catch (err) {
     if (err instanceof AuthSessionError) throw err;
     throw new AuthSessionError(
@@ -151,6 +170,8 @@ export interface AuthenticatedJsonResult<T> {
 
 /**
  * Gọi API backend có xác thực Firebase ID Token:
+ * - Gửi token qua X-Firebase-Auth (tránh Cloud Run / reverse proxy chặn header Authorization: Bearer với HTTP 403 HTML).
+ * - Tự động thử lại không kèm Authorization nếu proxy trả HTTP 403 không phải JSON.
  * - Tự động làm mới token 1 lần nếu máy chủ báo HTTP 401 (token vừa hết hạn).
  * - Phân biệt rõ lỗi chưa triển khai backend API (HTTP 404/HTML trên static host), lỗi mạng/CORS,
  *   lỗi hết phiên đăng nhập và mã lỗi JSON trả về từ máy chủ.
@@ -163,8 +184,11 @@ export async function fetchAuthenticatedJson<T>(
   const serializedBody = options.body !== undefined ? JSON.stringify(options.body) : undefined;
   const timeoutMs = Math.max(3_000, Math.min(options.timeoutMs ?? 55_000, 58_000));
 
-  const executeOnce = async (forceRefresh: boolean): Promise<Response> => {
-    const headers = await getAuthBearerHeaders(forceRefresh);
+  const executeOnce = async (
+    forceRefresh: boolean,
+    omitAuthorizationHeader = false
+  ): Promise<Response> => {
+    const headers = await getAuthBearerHeaders(forceRefresh, { omitAuthorizationHeader });
     const controller = new AbortController();
     let timedOut = false;
     const timer = window.setTimeout(() => {
@@ -176,6 +200,7 @@ export async function fetchAuthenticatedJson<T>(
         method,
         headers,
         body: serializedBody,
+        credentials: 'same-origin',
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -192,11 +217,22 @@ export async function fetchAuthenticatedJson<T>(
   };
 
   let resp: Response;
+  let usedOmitAuth = shouldAvoidStandardAuthorizationHeader();
   try {
-    resp = await executeOnce(false);
+    resp = await executeOnce(false, usedOmitAuth);
+    // Nếu reverse proxy (Cloud Run / IAP / WAF) chặn header Authorization: Bearer bằng HTTP 403 không phải JSON,
+    // thử lại ngay 1 lần chỉ với X-Firebase-Auth
+    if (
+      resp.status === 403 &&
+      !usedOmitAuth &&
+      !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
+    ) {
+      usedOmitAuth = true;
+      resp = await executeOnce(false, true);
+    }
     if (resp.status === 401) {
       // Thử làm mới Firebase ID Token 1 lần trước khi báo phiên hết hạn
-      resp = await executeOnce(true);
+      resp = await executeOnce(true, usedOmitAuth);
     }
   } catch (err) {
     if (err instanceof AuthSessionError) {
@@ -238,6 +274,16 @@ export async function fetchAuthenticatedJson<T>(
         data: null,
         code: 'API_BACKEND_NOT_DEPLOYED',
         error: `Đường dẫn backend API (${url}) không phản hồi JSON (HTTP ${resp.status}). Bản triển khai hiện tại có thể chỉ đang chạy frontend tĩnh và chưa kích hoạt Vercel Serverless Functions (vercel.json, api/index.ts).`,
+      };
+    }
+    if (resp.status === 403) {
+      return {
+        ok: false,
+        status: resp.status,
+        data: null,
+        code: 'SERVER_HTTP_403',
+        error:
+          'Yêu cầu tới máy chủ API bị lớp bảo vệ/proxy chặn (HTTP 403 không phải JSON). Nếu đang mở bản Vercel Preview có bật Deployment Protection hoặc phiên xem trước đã hết hạn, hãy tải lại trang hoặc tắt Vercel Authentication cho đường dẫn /api.',
       };
     }
     return {
