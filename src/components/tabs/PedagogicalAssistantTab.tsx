@@ -62,7 +62,8 @@ import {
   REPORT_CARD_LENGTH_CONFIG,
 } from '../../utils/pedagogicalAssistant';
 import { isMissingPlaceholderValue } from '../../utils/studentExcelImport';
-import { fetchAuthenticatedJson } from '../../firebase';
+import { auth, fetchAuthenticatedJson } from '../../firebase';
+import { getStoredPreferredGeminiModel } from '../GeminiKeySetupPanel';
 
 interface PedagogicalAssistantTabProps {
   classWorkspaceId?: string;
@@ -456,6 +457,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
     payload: Record<string, unknown>,
     defaultErrorLabel: string,
   ): Promise<{ text?: string; notesForTeacher?: string }> => {
+    const preferredModel = getStoredPreferredGeminiModel(auth.currentUser?.uid);
     const result = await fetchAuthenticatedJson<{
       text?: string;
       notesForTeacher?: string;
@@ -463,7 +465,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
       code?: string;
     }>(endpoint, {
       method: 'POST',
-      body: payload,
+      body: preferredModel ? { ...payload, model: preferredModel } : payload,
       timeoutMs: PEDAGOGICAL_CLIENT_TIMEOUT_MS,
     });
 
@@ -471,7 +473,10 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
       if (
         result.code === 'GEMINI_KEY_NOT_CONNECTED' ||
         result.code === 'GEMINI_KEY_RECONNECT_REQUIRED' ||
-        result.code === 'INVALID_API_KEY'
+        result.code === 'API_KEY_INVALID' ||
+        result.code === 'UNAUTHENTICATED' ||
+        result.code === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+        result.code === 'MODEL_NOT_FOUND'
       ) {
         onOpenGeminiKeySetup?.();
       }

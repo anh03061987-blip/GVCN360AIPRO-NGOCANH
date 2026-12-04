@@ -544,6 +544,257 @@ export interface ReportCardCommentRecord {
   versions: PedagogicalVersionEntry[];
 }
 
+// ============================================================================
+// PHÂN HỆ THI ĐUA TÍCH LŨY ĐIỂM LINH HOẠT, KIỂM DUYỆT & HỒ SƠ RÈN LUYỆN CÁ NHÂN
+// ============================================================================
+
+export type EmulationMethod = 'abc' | 'flexible_points';
+
+export type FlexibleEventType =
+  | 'common_violation'
+  | 'special_violation'
+  | 'speaking'
+  | 'other_bonus';
+
+export type FlexibleRecordStatus =
+  | 'pending'
+  | 'needs_confirmation'
+  | 'needs_revision'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled';
+
+export type FlexibleRankingMode = 'average' | 'total';
+
+export interface FlexibleViolationCriterion {
+  id: string;
+  name: string;
+  synonyms: string[];
+  points: number;
+  active: boolean;
+}
+
+export interface FlexibleBonusCriterion {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+}
+
+export interface FlexibleEmulationConfig {
+  id?: string;
+  ownerUid?: string;
+  workspaceId?: string;
+  emulationMethod: EmulationMethod;
+  version: number;
+  effectiveFromWeek: number;
+  effectiveDate: string;
+  updatedBy: string;
+  updatedAtMs: number;
+  basePoints: number;
+  commonViolationPoints: number;
+  speakingPoints: number;
+  rankingMode: FlexibleRankingMode;
+  allowExceedBase: boolean;
+  allowNegative: boolean;
+  commonViolationRequiresApproval: boolean;
+  speakingRequiresApproval: boolean;
+  semester1EndWeek: number;
+  commonViolations: FlexibleViolationCriterion[];
+  specialViolations: FlexibleViolationCriterion[];
+  otherBonusCatalog: FlexibleBonusCriterion[];
+}
+
+export interface FlexibleEmulationRecord {
+  id: string;
+  ownerUid: string;
+  workspaceId: string;
+  classId: string;
+  academicYearId: string;
+  studentId: string;
+  studentCode: string;
+  studentName: string;
+  teamId: number;
+  weekId: string;
+  weekNumber: number;
+  weekLabel: string;
+  eventDate: string;
+  subjectOrPeriod: string;
+  eventType: FlexibleEventType;
+  originalContent: string;
+  normalizedContent: string;
+  categoryId: string;
+  categoryName: string;
+  severity: 'normal' | 'special' | 'positive';
+  quantity: number;
+  configuredPoint: number;
+  approvedPoint: number;
+  configVersion: number;
+  status: FlexibleRecordStatus;
+  classificationNote: string;
+  idempotencyKey: string;
+  submittedBy: string;
+  submittedByUid: string;
+  submittedByRole: string;
+  submittedAtMs: number;
+  approvedBy: string;
+  approvedByUid: string;
+  approvedAtMs: number;
+  adjustmentReason: string;
+  note: string;
+  updatedAtMs: number;
+}
+
+export interface FlexibleStudentWeekSummary {
+  studentId: string;
+  studentCode: string;
+  studentName: string;
+  teamId: number;
+  rosterOrder?: number;
+  basePoints: number;
+  commonViolationCount: number;
+  specialViolationCount: number;
+  totalViolationCount: number;
+  approvedDeductionPoints: number;
+  speakingCount: number;
+  approvedSpeakingPoints: number;
+  otherBonusCount: number;
+  approvedOtherBonusPoints: number;
+  totalApprovedBonusPoints: number;
+  officialScore: number;
+  provisionalDeductionPoints: number;
+  provisionalBonusPoints: number;
+  provisionalScore: number;
+  pendingCount: number;
+  needsConfirmationCount: number;
+  needsRevisionCount: number;
+  rejectedCount: number;
+}
+
+export interface FlexibleTeamWeekSummary {
+  rank: number;
+  isTied: boolean;
+  teamId: number;
+  teamName: string;
+  memberCount: number;
+  totalBasePoints: number;
+  commonViolationCount: number;
+  specialViolationCount: number;
+  totalViolationCount: number;
+  totalDeductionPoints: number;
+  speakingCount: number;
+  totalSpeakingPoints: number;
+  otherBonusCount: number;
+  totalOtherBonusPoints: number;
+  totalOfficialScore: number;
+  averageOfficialScore: number;
+  totalProvisionalScore: number;
+  averageProvisionalScore: number;
+  pendingCount: number;
+  specialViolationRate: number;
+  totalViolationRate: number;
+}
+
+export interface FlexibleWeekRosterMember {
+  studentId: string;
+  studentCode: string;
+  fullName: string;
+  teamId: number;
+  rosterOrder?: number;
+}
+
+export interface FlexibleWeekSnapshot {
+  id: string;
+  ownerUid: string;
+  workspaceId: string;
+  weekNumber: number;
+  weekLabel: string;
+  status: 'locked' | 'reopened';
+  configVersion: number;
+  basePoints: number;
+  rankingMode: FlexibleRankingMode;
+  allowExceedBase: boolean;
+  allowNegative: boolean;
+  memberRoster: FlexibleWeekRosterMember[];
+  studentSummaries: Record<string, FlexibleStudentWeekSummary>;
+  teamStats: FlexibleTeamWeekSummary[];
+  lockedBy: string;
+  lockedAtMs: number;
+  reopenReason: string;
+  reopenedBy: string;
+  reopenedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface FlexibleTeamHistoryRecord {
+  id: string;
+  ownerUid: string;
+  workspaceId: string;
+  studentId: string;
+  studentCode: string;
+  studentName: string;
+  fromTeam: number;
+  toTeam: number;
+  effectiveWeek: number;
+  effectiveDate: string;
+  changedBy: string;
+  timestampMs: number;
+}
+
+export interface FlexibleAuditLogRecord {
+  id: string;
+  ownerUid: string;
+  workspaceId: string;
+  action: string;
+  targetType: 'record' | 'config' | 'week' | 'team_transfer';
+  targetId: string;
+  studentId: string;
+  weekId: string;
+  summary: string;
+  reason: string;
+  beforeJson: string;
+  afterJson: string;
+  actorUid: string;
+  actorEmail: string;
+  timestampMs: number;
+}
+
+export interface ParsedViolationPreviewItem {
+  tempId: string;
+  originalContent: string;
+  normalizedContent: string;
+  eventType: 'common_violation' | 'special_violation';
+  categoryId: string;
+  categoryName: string;
+  configuredPoint: number;
+  needsConfirmation: boolean;
+  classificationNote: string;
+  matchedKeywords: string[];
+}
+
+export type StudentConductTimeFilterMode =
+  | 'day'
+  | 'week'
+  | 'month'
+  | 'semester_1'
+  | 'semester_2'
+  | 'academic_year'
+  | 'custom';
+
+export interface FlexibleEmulationAiAnalysisResponse {
+  strengths: string;
+  recurringViolations: string;
+  progressTrend: string;
+  pedagogicalMeasures: string;
+  parentCommunicationDraft: string;
+  weeklyCommentDraft: string;
+  monthlyCommentDraft: string;
+  semesterCommentDraft: string;
+  yearEndCommentDraft: string;
+  disclaimer: string;
+}
+
+
 export interface ParentMessageRecord {
   id: string;
   studentId: string;

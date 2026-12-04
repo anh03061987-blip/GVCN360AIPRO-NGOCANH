@@ -24,11 +24,13 @@ import {
   isProductionRuntime,
   isUsingDedicatedVaultSecret,
   isVercelPreviewRuntime,
+  listAccessibleGeminiModels,
   loadFirebaseAppletConfig,
   maskApiKeyHint,
   redactSensitivePiiForAi,
   resolveAndMigrateTeacherApiKey,
   resolveConfiguredGeminiModel,
+  resolveEffectiveGeminiModel,
   sanitizeForLog,
   syncTeacherKeyMetadataBestEffort,
   upsertTeacherVaultDocRest,
@@ -1172,8 +1174,91 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         console.error('Gemini key status error:', sanitizeForLog(error));
         res.status(500).json({
           error: 'Không thể kiểm tra trạng thái kết nối Gemini API key cá nhân.',
-          code: 'VAULT_STATUS_ERROR',
+          code: 'BACKEND_ERROR',
         });
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/gemini-key/models',
+    requireApprovedTeacher,
+    async (req: AuthenticatedRequest, res) => {
+      const disconnect = createResponseDisconnectController(res);
+      try {
+        const authUser = req.authUser!;
+        const body = (req.body || {}) as {
+          apiKey?: string;
+          apiKeyEncoded?: string;
+          useSaved?: boolean;
+        };
+        const apiKey = extractIncomingApiKey(body);
+
+        let keyToUse = '';
+        if (body.useSaved === true && (!apiKey || !apiKey.trim())) {
+          const vaultDoc = await getTeacherVaultDocRest(authUser.uid, authUser.token);
+          if (!vaultDoc) {
+            res.status(400).json({
+              ok: false,
+              code: 'GEMINI_KEY_NOT_CONNECTED',
+              error: 'Bạn chưa lưu Gemini API key cá nhân nào.',
+            });
+            return;
+          }
+          const resolvedKey = await resolveAndMigrateTeacherApiKey(
+            authUser.uid,
+            authUser.token,
+            vaultDoc
+          );
+          keyToUse = resolvedKey.apiKey;
+        } else {
+          const formatCheck = validatePersonalGeminiApiKeyFormat(apiKey);
+          if (!formatCheck.valid) {
+            res.status(400).json({
+              ok: false,
+              code: formatCheck.code || 'API_KEY_INVALID',
+              error: formatCheck.error,
+            });
+            return;
+          }
+          keyToUse = formatCheck.cleaned;
+        }
+
+        const ai = createGeminiClientWithPersonalKey(keyToUse);
+        const discovered = await listAccessibleGeminiModels(ai, {
+          timeoutMs: 10_000,
+          parentSignal: disconnect.signal,
+        });
+
+        if (!res.headersSent) {
+          res.json({
+            ok: true,
+            configuredModel: resolveConfiguredGeminiModel(),
+            models: discovered.compatibleModels,
+          });
+        }
+      } catch (error) {
+        if (error instanceof VaultStorageError) {
+          if (!res.headersSent) {
+            res.status(error.httpStatus).json({
+              ok: false,
+              code: error.code,
+              error: error.message,
+            });
+          }
+          return;
+        }
+        const classified = classifyGeminiApiError(error, 'verify');
+        console.error('Gemini list models error:', classified.code, sanitizeForLog(error));
+        if (!res.headersSent) {
+          res.status(classified.status).json({
+            ok: false,
+            code: classified.code,
+            error: classified.message,
+          });
+        }
+      } finally {
+        disconnect.cleanup();
       }
     }
   );
@@ -1198,9 +1283,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           apiKey?: string;
           apiKeyEncoded?: string;
           useSaved?: boolean;
+          model?: string;
         };
         const apiKey = extractIncomingApiKey(body);
-        const { useSaved } = body;
+        const { useSaved, model: requestedModel } = body;
+        const effectiveModel = resolveEffectiveGeminiModel(requestedModel);
 
         let keyToTest = '';
         if (useSaved === true && (!apiKey || !apiKey.trim())) {
@@ -1230,7 +1317,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
             res.status(400).json({
               ok: false,
               valid: false,
-              code: formatCheck.code || 'INVALID_API_KEY',
+              code: formatCheck.code || 'API_KEY_INVALID',
               error: formatCheck.error,
             });
             return;
@@ -1239,6 +1326,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         }
 
         const result = await verifyPersonalGeminiApiKeyLive(keyToTest, {
+          model: requestedModel,
           parentSignal: disconnect.signal,
           onTelemetry: (t) => {
             telemetryRef.current = t;
@@ -1248,7 +1336,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           route: '/api/teacher/gemini-key/test',
           outcome: result.valid ? 'ok' : result.code,
           httpStatus: result.status,
-          model: telemetryRef.current?.model ?? resolveConfiguredGeminiModel(),
+          model: telemetryRef.current?.model ?? result.model ?? effectiveModel,
           thinkingLevel: 'LOW',
           attempts: telemetryRef.current?.attempts ?? 1,
           budgetMs: telemetryRef.current?.budgetMs ?? 20_000,
@@ -1266,8 +1354,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
             res.status(result.status).json({
               ok: false,
               valid: false,
+              keyAuthenticated: Boolean(result.keyAuthenticated),
               code: result.code,
               error: result.message,
+              configuredModel: result.model || effectiveModel,
+              availableModels: result.availableModels || [],
             });
           }
           return;
@@ -1277,10 +1368,12 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           res.json({
             ok: true,
             valid: true,
+            keyAuthenticated: true,
             code: 'OK',
             message: result.message,
             maskedHint: maskApiKeyHint(keyToTest),
-            configuredModel: resolveConfiguredGeminiModel(),
+            configuredModel: result.model || effectiveModel,
+            availableModels: result.availableModels || [],
           });
         }
       } catch (error) {
@@ -1301,7 +1394,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           res.status(500).json({
             ok: false,
             valid: false,
-            code: 'TEST_FAILED',
+            code: 'BACKEND_ERROR',
             error: 'Lỗi máy chủ khi kiểm tra kết nối Gemini API key. Vui lòng thử lại.',
           });
         }
@@ -1317,12 +1410,18 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     async (req: AuthenticatedRequest, res) => {
       try {
         const authUser = req.authUser!;
-        const apiKey = extractIncomingApiKey(req.body);
+        const body = (req.body || {}) as {
+          apiKey?: string;
+          apiKeyEncoded?: string;
+          model?: string;
+        };
+        const apiKey = extractIncomingApiKey(body);
+        const effectiveModel = resolveEffectiveGeminiModel(body.model);
 
         if (isProductionRuntime() && !isUsingDedicatedVaultSecret()) {
           res.status(503).json({
             ok: false,
-            code: 'PRODUCTION_ENCRYPTION_SECRET_REQUIRED',
+            code: 'CONFIGURATION_ERROR',
             error:
               'Môi trường vận hành chính thức (production/Vercel) yêu cầu quản trị viên cấu hình biến bí mật API_KEY_ENCRYPTION_SECRET trong Environment Variables / Secrets trước khi lưu Gemini API key cá nhân.',
           });
@@ -1333,20 +1432,25 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         if (!formatCheck.valid) {
           res.status(400).json({
             ok: false,
-            code: formatCheck.code || 'INVALID_API_KEY',
+            code: formatCheck.code || 'API_KEY_INVALID',
             error: formatCheck.error,
           });
           return;
         }
 
-        // Xác thực trực tiếp Gemini API key cá nhân trước khi mã hóa và lưu vào kho bảo mật.
+        // Xác thực trực tiếp Gemini API key cá nhân với Google trước khi mã hóa và lưu vào kho bảo mật.
         // Nếu khóa mới không hợp lệ, bản mã hóa khóa cũ (nếu có) trên Firestore được giữ nguyên 100%.
-        const verification = await verifyPersonalGeminiApiKeyLive(formatCheck.cleaned);
+        const verification = await verifyPersonalGeminiApiKeyLive(formatCheck.cleaned, {
+          model: body.model,
+        });
         if (!verification.valid) {
           res.status(verification.status).json({
             ok: false,
+            keyAuthenticated: Boolean(verification.keyAuthenticated),
             code: verification.code,
             error: verification.message,
+            configuredModel: verification.model || effectiveModel,
+            availableModels: verification.availableModels || [],
           });
           return;
         }
@@ -1373,7 +1477,8 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           usingDedicatedVaultSecret: isUsingDedicatedVaultSecret(),
           encryptionKeyVersion: encryptedEnvelope.keyVersion,
           isProduction: isProductionRuntime(),
-          configuredModel: resolveConfiguredGeminiModel(),
+          configuredModel: verification.model || effectiveModel,
+          availableModels: verification.availableModels || [],
           message:
             'Gemini API key cá nhân đã được xác thực và lưu an toàn. Thầy/cô có thể sử dụng các chức năng trợ lý AI.',
         });
@@ -1390,7 +1495,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         console.error('Gemini key save error:', sanitizeForLog(error));
         res.status(500).json({
           ok: false,
-          code: 'VAULT_SAVE_ERROR',
+          code: 'BACKEND_ERROR',
           error: 'Lỗi máy chủ khi lưu Gemini API key cá nhân vào kho bảo mật.',
         });
       }
@@ -1436,7 +1541,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         console.error('Gemini key delete error:', sanitizeForLog(error));
         res.status(500).json({
           ok: false,
-          code: 'VAULT_DELETE_ERROR',
+          code: 'BACKEND_ERROR',
           error: 'Lỗi máy chủ khi ngắt kết nối Gemini API key.',
         });
       }
@@ -2146,10 +2251,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         return;
       }
 
-      const { prompt, classId, ownerUid } = req.body as {
+      const { prompt, classId, ownerUid, model } = req.body as {
         prompt?: string;
         classId?: string;
         ownerUid?: string;
+        model?: string;
       };
       if (classId || ownerUid) {
         const classCheck = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
@@ -2164,7 +2270,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       }
       const safePrompt = redactSensitivePiiForAi(prompt);
       promptChars = safePrompt.length;
-      const activeModel = resolveConfiguredGeminiModel();
+      const activeModel = resolveEffectiveGeminiModel(model);
 
       const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
       const response = await generateContentWithRetry(
@@ -2212,7 +2318,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         res.json({ text: response.text || '' });
       }
     } catch (error) {
-      const classified = classifyGeminiApiError(error, 'generate');
+      const classified = classifyGeminiApiError(
+        error,
+        'generate',
+        resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+      );
       logGeminiStageTiming({
         route: '/api/gemini/analyze',
         outcome: classified.code,
@@ -2275,10 +2385,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           return;
         }
 
-        const { prompt, classId, ownerUid } = req.body as {
+        const { prompt, classId, ownerUid, model } = req.body as {
           prompt?: string;
           classId?: string;
           ownerUid?: string;
+          model?: string;
         };
         if (classId || ownerUid) {
           const classCheck = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
@@ -2293,7 +2404,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         }
         const safePrompt = redactSensitivePiiForAi(prompt);
         promptChars = safePrompt.length;
-        const activeModel = resolveConfiguredGeminiModel();
+        const activeModel = resolveEffectiveGeminiModel(model);
 
         const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const response = await generateContentWithRetry(
@@ -2341,7 +2452,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           res.json({ text: response.text || '' });
         }
       } catch (error) {
-        const classified = classifyGeminiApiError(error, 'generate');
+        const classified = classifyGeminiApiError(
+          error,
+          'generate',
+          resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+        );
         logGeminiStageTiming({
           route: '/api/gemini/subject-analyze',
           outcome: classified.code,
@@ -2405,10 +2520,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           return;
         }
 
-        const { prompt, classId, ownerUid } = req.body as {
+        const { prompt, classId, ownerUid, model } = req.body as {
           prompt?: string;
           classId?: string;
           ownerUid?: string;
+          model?: string;
         };
         if (classId || ownerUid) {
           const classCheck = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
@@ -2423,7 +2539,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         }
         const safePrompt = redactSensitivePiiForAi(prompt);
         promptChars = safePrompt.length;
-        const activeModel = resolveConfiguredGeminiModel();
+        const activeModel = resolveEffectiveGeminiModel(model);
 
         const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ message?: string; reportCardDraft?: string }>(
@@ -2490,7 +2606,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           });
         }
       } catch (error) {
-        const classified = classifyGeminiApiError(error, 'generate');
+        const classified = classifyGeminiApiError(
+          error,
+          'generate',
+          resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+        );
         logGeminiStageTiming({
           route: '/api/gemini/parent-comm',
           outcome: classified.code,
@@ -2706,7 +2826,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           .join('\n\n');
         promptChars = userPrompt.length;
 
-        const activeModel = resolveConfiguredGeminiModel();
+        const activeModel = resolveEffectiveGeminiModel((body as { model?: string }).model);
         const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ text?: string; notesForTeacher?: string }>(
           resolved.ai,
@@ -2777,7 +2897,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           });
         }
       } catch (error) {
-        const classified = classifyGeminiApiError(error, 'generate');
+        const classified = classifyGeminiApiError(
+          error,
+          'generate',
+          resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+        );
         logGeminiStageTiming({
           route: '/api/gemini/pedagogical/report-card',
           outcome: classified.code,
@@ -2940,7 +3064,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           .join('\n\n');
         promptChars = userPrompt.length;
 
-        const activeModel = resolveConfiguredGeminiModel();
+        const activeModel = resolveEffectiveGeminiModel((body as { model?: string }).model);
         const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
         const parsed = await generateJsonWithRetry<{ text?: string; notesForTeacher?: string }>(
           resolved.ai,
@@ -3010,7 +3134,11 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           });
         }
       } catch (error) {
-        const classified = classifyGeminiApiError(error, 'generate');
+        const classified = classifyGeminiApiError(
+          error,
+          'generate',
+          resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+        );
         logGeminiStageTiming({
           route: '/api/gemini/pedagogical/parent-message',
           outcome: classified.code,
@@ -3032,6 +3160,620 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           totalMs: Date.now() - timing.requestStartedAtMs,
         });
         console.error('Gemini pedagogical/parent-message error:', classified.code, sanitizeForLog(error));
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message, code: classified.code });
+        }
+      } finally {
+        disconnect.cleanup();
+      }
+    }
+  );
+
+  // ============================================================================
+  // FLEXIBLE EMULATION SERVER-ENFORCED SUBMISSION & AI CONDUCT ANALYSIS ROUTES
+  // ============================================================================
+  const recentFlexibleIdempotencyMap = new Map<string, { createdIds: string[]; ts: number }>();
+
+  app.post('/api/flexible-emulation/submit', async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawCustomHeader = req.headers['x-firebase-auth'];
+      const customHeader = Array.isArray(rawCustomHeader)
+        ? rawCustomHeader[0] || ''
+        : typeof rawCustomHeader === 'string'
+          ? rawCustomHeader
+          : '';
+      const authHeader = req.headers.authorization || '';
+      let idToken = '';
+      if (customHeader.trim()) {
+        const trimmed = customHeader.trim();
+        idToken = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
+      } else if (authHeader.startsWith('Bearer ')) {
+        idToken = authHeader.slice(7).trim();
+      }
+
+      if (!idToken) {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHENTICATED',
+          error: 'Yêu cầu đăng nhập hợp lệ trước khi gửi bản ghi thi đua.',
+        });
+        return;
+      }
+
+      let decoded: DecodedIdToken;
+      try {
+        decoded = await verifyIdTokenFn(idToken);
+      } catch {
+        res.status(401).json({
+          ok: false,
+          code: 'UNAUTHENTICATED',
+          error: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
+        });
+        return;
+      }
+
+      const email = (decoded.email || '').trim().toLowerCase();
+      const isOfficer = email.endsWith(`@${OFFICER_AUTH_DOMAIN}`);
+
+      const body = (req.body || {}) as {
+        workspaceId?: string;
+        ownerUid?: string;
+        classId?: string;
+        academicYearId?: string;
+        studentId?: string;
+        studentCode?: string;
+        studentName?: string;
+        teamId?: number;
+        weekId?: string;
+        weekNumber?: number;
+        weekLabel?: string;
+        eventDate?: string;
+        subjectOrPeriod?: string;
+        configVersion?: number;
+        idempotencyKey?: string;
+        items?: Array<{
+          eventType?: string;
+          originalContent?: string;
+          normalizedContent?: string;
+          categoryId?: string;
+          categoryName?: string;
+          severity?: string;
+          quantity?: number;
+          configuredPoint?: number;
+          needsConfirmation?: boolean;
+          classificationNote?: string;
+          note?: string;
+        }>;
+      };
+
+      const studentCode = String(body.studentCode || body.studentId || '').trim();
+      const studentId = String(body.studentId || studentCode).trim();
+      const idempotencyKey = String(body.idempotencyKey || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+      const items = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+
+      if (!SAFE_DOC_ID_REGEX.test(studentCode) || items.length === 0 || !idempotencyKey) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_FLEXIBLE_SUBMISSION',
+          error: 'Thiếu thông tin học sinh, danh sách ghi nhận hoặc mã chống gửi trùng (idempotencyKey).',
+        });
+        return;
+      }
+
+      // Check in-memory idempotency cache (cleanup entries older than 10 minutes)
+      const idemCompositeKey = `${decoded.uid}:${idempotencyKey}`;
+      const nowMs = Date.now();
+      for (const [k, v] of recentFlexibleIdempotencyMap.entries()) {
+        if (nowMs - v.ts > 600_000) recentFlexibleIdempotencyMap.delete(k);
+      }
+      const cachedBatch = recentFlexibleIdempotencyMap.get(idemCompositeKey);
+      if (cachedBatch) {
+        res.json({
+          ok: true,
+          deduplicated: true,
+          createdIds: cachedBatch.createdIds,
+        });
+        return;
+      }
+
+      const baseUrl = getFirestoreDocumentsBaseUrl();
+      const fsHeaders = {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      };
+
+      let verifiedOwnerUid = '';
+      let verifiedWorkspaceId = '';
+      let verifiedTeamId = 0;
+      let submittedBy = '';
+      let submittedByRole = '';
+      let verifiedStudentName = String(body.studentName || '').trim().slice(0, 150);
+
+      if (isOfficer) {
+        // Server-side zero-trust officer verification: read officer_memberships/{uid} from Firestore
+        const memResp = await fetchWithTimeout(
+          `${baseUrl}/officer_memberships/${encodeURIComponent(decoded.uid)}`,
+          { method: 'GET', headers: fsHeaders },
+          DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+        );
+        if (!memResp.ok) {
+          res.status(403).json({
+            ok: false,
+            code: 'OFFICER_MEMBERSHIP_DENIED',
+            error: 'Không xác minh được hồ sơ phân quyền Cán bộ lớp.',
+          });
+          return;
+        }
+        const memDoc = (await memResp.json()) as {
+          fields?: {
+            active?: { booleanValue?: boolean };
+            teacherUid?: { stringValue?: string };
+            workspaceId?: { stringValue?: string };
+            assignedTeam?: { integerValue?: string; doubleValue?: number };
+            studentName?: { stringValue?: string };
+            roles?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          };
+        };
+        const mf = memDoc.fields || {};
+        const isActive = mf.active?.booleanValue === true;
+        const officerRoles = (mf.roles?.arrayValue?.values || [])
+          .map((v) => v.stringValue || '')
+          .filter(Boolean);
+        const teamLeaderRole = officerRoles.find((r) => r.startsWith('to_truong_'));
+        const assignedTeam = Number(mf.assignedTeam?.integerValue ?? mf.assignedTeam?.doubleValue ?? 0);
+
+        if (!isActive || !teamLeaderRole || assignedTeam < 1) {
+          res.status(403).json({
+            ok: false,
+            code: 'TEAM_LEADER_ROLE_REQUIRED',
+            error: 'Tài khoản này không có quyền Tổ trưởng để ghi nhận thi đua.',
+          });
+          return;
+        }
+
+        verifiedOwnerUid = mf.teacherUid?.stringValue || '';
+        verifiedWorkspaceId = mf.workspaceId?.stringValue || '';
+        verifiedTeamId = assignedTeam;
+        submittedBy = mf.studentName?.stringValue || email;
+        submittedByRole = teamLeaderRole;
+
+        // Explicitly block tampering workspaceId / ownerUid / teamId
+        if (
+          (body.workspaceId && body.workspaceId !== verifiedWorkspaceId) ||
+          (body.ownerUid && body.ownerUid !== verifiedOwnerUid) ||
+          (typeof body.teamId === 'number' && body.teamId > 0 && body.teamId !== assignedTeam)
+        ) {
+          res.status(403).json({
+            ok: false,
+            code: 'TEAM_SCOPE_FORBIDDEN',
+            error: `Tổ trưởng Tổ ${assignedTeam} không được phép truy cập hoặc ghi nhận cho tổ hoặc lớp khác.`,
+          });
+          return;
+        }
+
+        // Verify the target student actually belongs to assignedTeam in Firestore
+        const studentResp = await fetchWithTimeout(
+          `${baseUrl}/users/${encodeURIComponent(verifiedOwnerUid)}/workspaces/${encodeURIComponent(
+            verifiedWorkspaceId
+          )}/students/${encodeURIComponent(studentCode)}`,
+          { method: 'GET', headers: fsHeaders },
+          DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+        );
+        if (!studentResp.ok) {
+          res.status(403).json({
+            ok: false,
+            code: 'TEAM_SCOPE_FORBIDDEN',
+            error: `Học sinh không thuộc Tổ ${assignedTeam} hoặc không tồn tại trong phạm vi phân quyền.`,
+          });
+          return;
+        }
+        const stDoc = (await studentResp.json()) as {
+          fields?: {
+            team?: { integerValue?: string; doubleValue?: number };
+            fullName?: { stringValue?: string };
+          };
+        };
+        const actualStudentTeam = Number(stDoc.fields?.team?.integerValue ?? stDoc.fields?.team?.doubleValue ?? 0);
+        if (actualStudentTeam !== assignedTeam) {
+          res.status(403).json({
+            ok: false,
+            code: 'TEAM_SCOPE_FORBIDDEN',
+            error: `Học sinh thuộc Tổ ${actualStudentTeam}, không thuộc Tổ ${assignedTeam} của tổ trưởng này.`,
+          });
+          return;
+        }
+        if (stDoc.fields?.fullName?.stringValue) {
+          verifiedStudentName = stDoc.fields.fullName.stringValue.slice(0, 150);
+        }
+      } else {
+        // Teacher path: verify emailVerified + approval + class ownership
+        if (decoded.email_verified !== true) {
+          res.status(403).json({ ok: false, code: 'EMAIL_NOT_VERIFIED', error: 'Tài khoản giáo viên chưa xác minh email.' });
+          return;
+        }
+        const adminCheck = await resolveServerAdminStatus(decoded, idToken);
+        if (!adminCheck.isAdmin) {
+          const approval = await checkTeacherApprovedViaFirestoreRest(decoded.uid, idToken);
+          if (!approval.approved) {
+            res.status(403).json({ ok: false, code: 'TEACHER_APPROVAL_REQUIRED', error: 'Tài khoản giáo viên chưa được phê duyệt.' });
+            return;
+          }
+        }
+        verifiedOwnerUid = decoded.uid;
+        verifiedWorkspaceId = String(body.workspaceId || '').trim();
+        if (!SAFE_DOC_ID_REGEX.test(verifiedWorkspaceId)) {
+          res.status(400).json({ ok: false, code: 'INVALID_WORKSPACE_ID', error: 'Mã không gian lớp không hợp lệ.' });
+          return;
+        }
+        const ownership = await verifyTeacherClassOwnership(
+          {
+            uid: decoded.uid,
+            email,
+            emailVerified: true,
+            isPrimaryAdmin: adminCheck.isAdmin,
+            isAdmin: adminCheck.isAdmin,
+            token: idToken,
+            decoded,
+          },
+          verifiedWorkspaceId,
+          body.ownerUid
+        );
+        if (!ownership.ok) {
+          res.status(ownership.status).json({ ok: false, code: ownership.code, error: ownership.error });
+          return;
+        }
+        verifiedTeamId = Math.max(1, Math.min(20, Number(body.teamId) || 1));
+        submittedBy = decoded.name || email;
+        submittedByRole = 'gvcn';
+      }
+
+      const safeWeekNum = Math.max(1, Math.min(35, Math.floor(Number(body.weekNumber) || 1)));
+      const safeWeekId = `week_${safeWeekNum}`;
+      const safeWeekLabel = String(body.weekLabel || `Tuần ${safeWeekNum}`).slice(0, 40);
+      const safeEventDate = String(body.eventDate || new Date().toISOString().split('T')[0]).slice(0, 30);
+      const safeSubjectOrPeriod = String(body.subjectOrPeriod || '').trim().slice(0, 120);
+      const safeConfigVersion = Math.max(1, Math.floor(Number(body.configVersion) || 1));
+      const safeClassId = String(body.classId || verifiedWorkspaceId).slice(0, 128);
+      const safeAcademicYearId = String(body.academicYearId || '').slice(0, 60);
+
+      const writes: Array<Record<string, unknown>> = [];
+      const createdIds: string[] = [];
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const eventType =
+          it.eventType === 'common_violation' ||
+          it.eventType === 'special_violation' ||
+          it.eventType === 'speaking' ||
+          it.eventType === 'other_bonus'
+            ? it.eventType
+            : 'common_violation';
+        const originalContent = String(it.originalContent || '').trim().slice(0, 1000);
+        if (!originalContent) continue;
+
+        const docId = `${idempotencyKey}_${i}`.slice(0, 120);
+        createdIds.push(docId);
+
+        const qty = Math.max(1, Math.min(100, Math.floor(Number(it.quantity) || 1)));
+        const rawConfiguredPt =
+          eventType === 'other_bonus'
+            ? 0
+            : Math.max(0, Math.min(10000, Number(it.configuredPoint) || 0));
+        const severity =
+          eventType === 'special_violation'
+            ? 'special'
+            : eventType === 'common_violation'
+              ? 'normal'
+              : 'positive';
+
+        // Officer submissions are ALWAYS pending or needs_confirmation with approvedPoint = 0
+        const recordStatus =
+          it.needsConfirmation === true ? 'needs_confirmation' : 'pending';
+
+        const docPath = `users/${verifiedOwnerUid}/workspaces/${verifiedWorkspaceId}/flexible_emulation_records/${docId}`;
+        writes.push({
+          update: {
+            name: getFirestoreDocumentResourceName(docPath),
+            fields: {
+              ownerUid: { stringValue: verifiedOwnerUid },
+              workspaceId: { stringValue: verifiedWorkspaceId },
+              classId: { stringValue: safeClassId },
+              academicYearId: { stringValue: safeAcademicYearId },
+              studentId: { stringValue: studentId.slice(0, 60) },
+              studentCode: { stringValue: studentCode.slice(0, 40) },
+              studentName: { stringValue: (verifiedStudentName || studentCode).slice(0, 150) },
+              teamId: { integerValue: String(verifiedTeamId) },
+              weekId: { stringValue: safeWeekId },
+              weekNumber: { integerValue: String(safeWeekNum) },
+              weekLabel: { stringValue: safeWeekLabel },
+              eventDate: { stringValue: safeEventDate },
+              subjectOrPeriod: { stringValue: safeSubjectOrPeriod },
+              eventType: { stringValue: eventType },
+              originalContent: { stringValue: originalContent },
+              normalizedContent: { stringValue: String(it.normalizedContent || originalContent.toLowerCase()).slice(0, 1000) },
+              categoryId: { stringValue: String(it.categoryId || eventType).slice(0, 80) },
+              categoryName: { stringValue: String(it.categoryName || originalContent).slice(0, 200) },
+              severity: { stringValue: severity },
+              quantity: { integerValue: String(qty) },
+              configuredPoint: { doubleValue: rawConfiguredPt },
+              approvedPoint: { doubleValue: 0 },
+              configVersion: { integerValue: String(safeConfigVersion) },
+              status: { stringValue: recordStatus },
+              classificationNote: { stringValue: String(it.classificationNote || '').slice(0, 500) },
+              idempotencyKey: { stringValue: idempotencyKey },
+              submittedBy: { stringValue: submittedBy.slice(0, 150) },
+              submittedByUid: { stringValue: decoded.uid },
+              submittedByRole: { stringValue: submittedByRole.slice(0, 60) },
+              submittedAtMs: { integerValue: String(nowMs) },
+              approvedBy: { stringValue: '' },
+              approvedByUid: { stringValue: '' },
+              approvedAtMs: { integerValue: '0' },
+              adjustmentReason: { stringValue: '' },
+              note: { stringValue: String(it.note || '').slice(0, 600) },
+              updatedAtMs: { integerValue: String(nowMs) },
+            },
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+          currentDocument: { exists: false },
+        });
+      }
+
+      if (writes.length === 0) {
+        res.status(400).json({
+          ok: false,
+          code: 'NO_VALID_ITEMS',
+          error: 'Không có mục ghi nhận hợp lệ nào để lưu.',
+        });
+        return;
+      }
+
+      const commitResp = await fetchWithTimeout(
+        `${baseUrl}:commit`,
+        {
+          method: 'POST',
+          headers: fsHeaders,
+          body: JSON.stringify({ writes }),
+        },
+        DEFAULT_FIRESTORE_REST_TIMEOUT_MS
+      );
+
+      if (!commitResp.ok) {
+        // 409 ALREADY_EXISTS means same idempotencyKey was already committed on another instance
+        if (commitResp.status === 409) {
+          recentFlexibleIdempotencyMap.set(idemCompositeKey, { createdIds, ts: nowMs });
+          res.json({ ok: true, deduplicated: true, createdIds });
+          return;
+        }
+        res.status(commitResp.status === 403 ? 403 : 502).json({
+          ok: false,
+          code: commitResp.status === 403 ? 'TEAM_SCOPE_FORBIDDEN' : 'FIRESTORE_COMMIT_FAILED',
+          error:
+            commitResp.status === 403
+              ? 'Không có quyền ghi dữ liệu thi đua ngoài phạm vi được phân công.'
+              : `Không thể lưu bản ghi thi đua lên Firestore (HTTP ${commitResp.status}).`,
+        });
+        return;
+      }
+
+      recentFlexibleIdempotencyMap.set(idemCompositeKey, { createdIds, ts: nowMs });
+      res.json({
+        ok: true,
+        deduplicated: false,
+        createdIds,
+      });
+    } catch (error) {
+      console.error('Flexible emulation submit error:', sanitizeForLog(error));
+      res.status(500).json({
+        ok: false,
+        code: 'FLEXIBLE_SUBMIT_ERROR',
+        error: 'Lỗi máy chủ khi lưu ghi nhận thi đua.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/gemini/flexible-emulation-analysis',
+    requireApprovedTeacher,
+    async (req: AuthenticatedRequest, res) => {
+      const timing = req.requestTiming ?? {
+        requestStartedAtMs: Date.now(),
+        authVerifyMs: 0,
+        teacherApprovalMs: 0,
+      };
+      const disconnect = createResponseDisconnectController(res);
+      let vaultFetchMs = 0;
+      let vaultDecryptMs = 0;
+      const telemetryRef: { current: GeminiExecutionTelemetry | null } = { current: null };
+
+      try {
+        const body = (req.body || {}) as {
+          classId?: string;
+          ownerUid?: string;
+          model?: string;
+          studentLabel?: string;
+          className?: string;
+          schoolYear?: string;
+          timeRangeLabel?: string;
+          overview?: Record<string, unknown>;
+          violationBreakdown?: Array<{
+            categoryName?: string;
+            severity?: string;
+            count?: number;
+            totalDeductedPoints?: number;
+            latestEventDate?: string;
+          }>;
+          positiveContributions?: Array<{
+            eventDate?: string;
+            eventType?: string;
+            content?: string;
+            approvedPoint?: number;
+          }>;
+          weeklySeries?: Array<{
+            weekLabel?: string;
+            officialScore?: number;
+            violationCount?: number;
+            speakingCount?: number;
+            otherBonusCount?: number;
+          }>;
+          teacherNote?: string;
+        };
+
+        const [classCheck, resolved] = await Promise.all([
+          verifyTeacherClassOwnership(req.authUser!, body.classId, body.ownerUid),
+          resolveTeacherGeminiClient(req.authUser!),
+        ]);
+        vaultFetchMs = resolved.timing.vaultFetchMs;
+        vaultDecryptMs = resolved.timing.vaultDecryptMs;
+
+        if (!classCheck.ok) {
+          res.status(classCheck.status).json({ error: classCheck.error, code: classCheck.code });
+          return;
+        }
+        if (!resolved.ok) {
+          res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
+          return;
+        }
+
+        const safeStudentLabel = redactSensitivePiiForAi(String(body.studentLabel || 'Học sinh').slice(0, 80));
+        const safeTimeRange = redactSensitivePiiForAi(String(body.timeRangeLabel || 'Giai đoạn đang xem').slice(0, 100));
+        const safeOverview = JSON.stringify(body.overview || {}).slice(0, 1200);
+        const safeViolations = Array.isArray(body.violationBreakdown)
+          ? body.violationBreakdown
+              .slice(0, 20)
+              .map(
+                (v) =>
+                  `- ${redactSensitivePiiForAi(String(v.categoryName || ''))} (${v.severity === 'special' ? 'Vi phạm đặc biệt' : 'Thông thường'}): ${Number(v.count || 0)} lần, trừ ${Number(v.totalDeductedPoints || 0)} điểm, gần nhất ${String(v.latestEventDate || '')}`
+              )
+              .join('\n')
+          : '';
+        const safePositives = Array.isArray(body.positiveContributions)
+          ? body.positiveContributions
+              .slice(0, 20)
+              .map(
+                (p) =>
+                  `- [${String(p.eventDate || '')}] ${p.eventType === 'speaking' ? 'Phát biểu' : 'Việc làm tốt'}: ${redactSensitivePiiForAi(String(p.content || '').slice(0, 200))} (+${Number(p.approvedPoint || 0)}đ)`
+              )
+              .join('\n')
+          : '';
+        const safeWeekly = Array.isArray(body.weeklySeries)
+          ? body.weeklySeries
+              .slice(0, 35)
+              .map(
+                (w) =>
+                  `${String(w.weekLabel || '')}: ${Number(w.officialScore ?? 0)}đ (VP: ${Number(w.violationCount || 0)}, PB: ${Number(w.speakingCount || 0)}, Việc tốt: ${Number(w.otherBonusCount || 0)})`
+              )
+              .join(' | ')
+          : '';
+        const safeTeacherNote = redactSensitivePiiForAi(String(body.teacherNote || '').slice(0, 500));
+
+        const systemInstruction = `Bạn là trợ lý sư phạm chuyên nghiệp hỗ trợ Giáo viên chủ nhiệm THPT tại Việt Nam phân tích quá trình rèn luyện cá nhân học sinh từ DỮ LIỆU THI ĐUA ĐÃ ĐƯỢC GVCN XÁC MINH.
+NGUYÊN TẮC BẮT BUỘC:
+1. Chỉ dựa hoàn toàn trên số liệu và sự việc đã xác minh được cung cấp. TUYỆT ĐỐI KHÔNG bịa đặt thêm lỗi vi phạm, số liệu hay sự việc không có trong dữ liệu.
+2. Không sử dụng ngôn ngữ dán nhãn tiêu cực, quy chụp phẩm chất hoặc xúc phạm học sinh; luôn khách quan, nhân văn, tôn trọng và mang tính xây dựng.
+3. TUYỆT ĐỐI KHÔNG tự quy đổi điểm thi đua sang mức xếp loại rèn luyện chính thức (Tốt/Khá/Đạt/Chưa đạt theo Thông tư 22) thay cho quyết định sư phạm của GVCN.
+4. Mọi bản nháp nhận xét đều để GVCN rà soát và chỉnh sửa trước khi sử dụng chính thức.
+5. Trả lời bằng tiếng Việt chuẩn mực, súc tích, đúng định dạng JSON theo schema.`;
+
+        const userPrompt = [
+          `ĐỐI TƯỢNG PHÂN TÍCH (ĐÃ ẨN PII NHẠY CẢM): ${safeStudentLabel} — Lớp ${redactSensitivePiiForAi(String(body.className || '').slice(0, 30))} (${redactSensitivePiiForAi(String(body.schoolYear || '').slice(0, 30))})`,
+          `KHOẢNG THỜI GIAN ĐANG XÉT: ${safeTimeRange}`,
+          `TỔNG QUAN SỐ LIỆU ĐÃ DUYỆT: ${safeOverview}`,
+          `CHI TIẾT CÁC LOẠI VI PHẠM ĐÃ DUYỆT:\n${safeViolations || '(Không ghi nhận vi phạm nào trong khoảng thời gian này.)'}`,
+          `ĐÓNG GÓP TÍCH CỰC & VIỆC LÀM TỐT ĐÃ DUYỆT:\n${safePositives || '(Chưa ghi nhận phát biểu/việc làm tốt trong khoảng thời gian này.)'}`,
+          `DIỄN BIẾN ĐIỂM THEO TUẦN:\n${safeWeekly || '(Chưa có chuỗi dữ liệu nhiều tuần.)'}`,
+          safeTeacherNote ? `GHI CHÚ BỔ SUNG CỦA GVCN: ${safeTeacherNote}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const activeModel = resolveEffectiveGeminiModel(body.model);
+        const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
+
+        const parsed = await generateJsonWithRetry<{
+          strengths?: string;
+          recurringViolations?: string;
+          progressTrend?: string;
+          pedagogicalMeasures?: string;
+          parentCommunicationDraft?: string;
+          weeklyCommentDraft?: string;
+          monthlyCommentDraft?: string;
+          semesterCommentDraft?: string;
+          yearEndCommentDraft?: string;
+        }>(
+          resolved.ai,
+          {
+            model: activeModel,
+            contents: userPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  strengths: { type: Type.STRING, description: 'Tóm tắt điểm mạnh nổi bật dựa trên dữ liệu đã duyệt.' },
+                  recurringViolations: { type: Type.STRING, description: 'Tóm tắt hành vi/lỗi vi phạm lặp lại (nếu có) một cách khách quan.' },
+                  progressTrend: { type: Type.STRING, description: 'Đánh giá xu hướng tiến bộ hoặc biến động rèn luyện theo thời gian.' },
+                  pedagogicalMeasures: { type: Type.STRING, description: 'Gợi ý biện pháp giáo dục, nhắc nhở, động viên phù hợp cho GVCN.' },
+                  parentCommunicationDraft: { type: Type.STRING, description: 'Gợi ý nội dung trao đổi phối hợp phụ huynh lịch sự, tích cực.' },
+                  weeklyCommentDraft: { type: Type.STRING, description: 'Bản nháp nhận xét ngắn theo tuần.' },
+                  monthlyCommentDraft: { type: Type.STRING, description: 'Bản nháp nhận xét theo tháng.' },
+                  semesterCommentDraft: { type: Type.STRING, description: 'Bản nháp nhận xét cuối học kỳ (không tự gán xếp loại chính thức).' },
+                  yearEndCommentDraft: { type: Type.STRING, description: 'Bản nháp nhận xét cuối năm học (không tự gán xếp loại chính thức).' },
+                },
+                required: [
+                  'strengths',
+                  'recurringViolations',
+                  'progressTrend',
+                  'pedagogicalMeasures',
+                  'parentCommunicationDraft',
+                  'weeklyCommentDraft',
+                  'monthlyCommentDraft',
+                  'semesterCommentDraft',
+                  'yearEndCommentDraft',
+                ],
+              },
+            },
+          },
+          (data) => Boolean(data && String(data.strengths || '').trim().length > 0),
+          {
+            maxAttempts: DEFAULT_GEMINI_MAX_ATTEMPTS,
+            totalTimeoutMs,
+            perAttemptTimeoutMs: Math.min(DEFAULT_GEMINI_PER_ATTEMPT_TIMEOUT_MS, totalTimeoutMs),
+            minRetryRemainingMs: DEFAULT_GEMINI_MIN_RETRY_REMAINING_MS,
+            parentSignal: disconnect.signal,
+            onTelemetry: (t) => {
+              telemetryRef.current = t;
+            },
+          }
+        );
+
+        if (!res.headersSent) {
+          res.json({
+            strengths: String(parsed.strengths || '').trim(),
+            recurringViolations: String(parsed.recurringViolations || '').trim(),
+            progressTrend: String(parsed.progressTrend || '').trim(),
+            pedagogicalMeasures: String(parsed.pedagogicalMeasures || '').trim(),
+            parentCommunicationDraft: String(parsed.parentCommunicationDraft || '').trim(),
+            weeklyCommentDraft: String(parsed.weeklyCommentDraft || '').trim(),
+            monthlyCommentDraft: String(parsed.monthlyCommentDraft || '').trim(),
+            semesterCommentDraft: String(parsed.semesterCommentDraft || '').trim(),
+            yearEndCommentDraft: String(parsed.yearEndCommentDraft || '').trim(),
+            disclaimer:
+              'Bản phân tích và gợi ý nhận xét được tạo từ dữ liệu đã duyệt để tham khảo. GVCN cần rà soát, chỉnh sửa và trực tiếp quyết định nhận xét cũng như xếp loại rèn luyện chính thức.',
+          });
+        }
+      } catch (error) {
+        const classified = classifyGeminiApiError(
+          error,
+          'generate',
+          resolveEffectiveGeminiModel((req.body as { model?: string } | undefined)?.model)
+        );
+        console.error('Gemini flexible-emulation-analysis error:', classified.code, sanitizeForLog(error));
         if (!res.headersSent) {
           res.status(classified.status).json({ error: classified.message, code: classified.code });
         }

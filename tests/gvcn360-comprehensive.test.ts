@@ -121,6 +121,7 @@ let geminiMockMode:
   | 'ok'
   | 'invalid_400'
   | 'unauth_401'
+  | 'access_token_unsupported'
   | 'forbidden_403'
   | 'not_found_404'
   | 'quota_429'
@@ -129,6 +130,34 @@ let geminiMockMode:
   | 'network_error'
   | 'timeout' = 'ok';
 let geminiRequestCount = 0;
+let lastGeminiCapturedHeaders: Record<string, string> = {};
+let lastGeminiCapturedUrl = '';
+let geminiMockModelList: Array<{
+  name: string;
+  displayName: string;
+  supportedGenerationMethods: string[];
+}> = [
+  {
+    name: 'models/gemini-4-hydrogen',
+    displayName: 'Gemini 4 Hydrogen',
+    supportedGenerationMethods: ['generateContent', 'countTokens'],
+  },
+  {
+    name: 'models/gemini-3.8-flash',
+    displayName: 'Gemini 3.8 Flash',
+    supportedGenerationMethods: ['generateContent', 'countTokens'],
+  },
+  {
+    name: 'models/gemini-4-neon',
+    displayName: 'Gemini 4 Neon',
+    supportedGenerationMethods: ['generateContent', 'countTokens'],
+  },
+  {
+    name: 'models/gemini-embedding-2',
+    displayName: 'Gemini Embedding 2',
+    supportedGenerationMethods: ['embedContent'],
+  },
+];
 
 const mockOfficerPasswords: Record<string, string> = {
   '12d6__dot__lt@officers.gvcn360.app': 'MatKhauChuan#2026',
@@ -253,9 +282,19 @@ function installMockFetch(baseServerUrl: string) {
       );
     }
 
-    // 3. Mock Google Gemini REST API
+    // 3. Mock Google Gemini Developer API (generativelanguage.googleapis.com)
     if (url.includes('generativelanguage.googleapis.com')) {
       geminiRequestCount++;
+      lastGeminiCapturedUrl = url;
+      const captured: Record<string, string> = {};
+      if (init?.headers) {
+        const hdrs = new Headers(init.headers);
+        hdrs.forEach((v, k) => {
+          captured[k.toLowerCase()] = v;
+        });
+      }
+      lastGeminiCapturedHeaders = captured;
+
       if (geminiMockMode === 'network_error') {
         throw new TypeError('fetch failed: ECONNRESET');
       }
@@ -271,9 +310,59 @@ function installMockFetch(baseServerUrl: string) {
               code: 400,
               message: 'API key not valid. Please pass a valid API key.',
               status: 'INVALID_ARGUMENT',
+              details: [{ reason: 'API_KEY_INVALID' }],
             },
           }),
           { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (geminiMockMode === 'unauth_401') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 401,
+              message: 'Request had invalid authentication credentials.',
+              status: 'UNAUTHENTICATED',
+            },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (geminiMockMode === 'access_token_unsupported') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 401,
+              message: 'ACCESS_TOKEN_TYPE_UNSUPPORTED: Expected valid Gemini Developer API key.',
+              status: 'UNAUTHENTICATED',
+              details: [{ reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED' }],
+            },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (geminiMockMode === 'forbidden_403') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: 'Permission denied for this API key.',
+              status: 'PERMISSION_DENIED',
+            },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (geminiMockMode === 'quota_429') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'Quota exceeded for quota metric generate_content.',
+              status: 'RESOURCE_EXHAUSTED',
+            },
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } }
         );
       }
       if (geminiMockMode === 'unavailable_503') {
@@ -282,6 +371,29 @@ function installMockFetch(baseServerUrl: string) {
           { status: 503, headers: { 'Content-Type': 'application/json' } }
         );
       }
+
+      // Handle GET .../models (listAccessibleGeminiModels)
+      const method = (init?.method || 'GET').toUpperCase();
+      if (method === 'GET' && /\/models(\?|$)/.test(url)) {
+        return new Response(
+          JSON.stringify({ models: geminiMockModelList }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (geminiMockMode === 'not_found_404') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 404,
+              message: 'models/nonexistent-model is not found for API version v1beta.',
+              status: 'NOT_FOUND',
+            },
+          }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
       return new Response(
         JSON.stringify({
           candidates: [
@@ -302,6 +414,7 @@ function installMockFetch(baseServerUrl: string) {
   }) as typeof fetch;
 }
 
+const VALID_AQ_KEY_A = 'AQ.Ab8RN6Test.KeyWithDots-1234567890_XYZ';
 const VALID_KEY_A = 'AIzaSyA1234567890abcdefghijklmnopqrstuv';
 const VALID_KEY_B = 'AIzaSyB9876543210zyxwvutsrqponmlkjihgfe';
 const SECRET_1 = 'test-secret-gvcn360-primary-vault-key-2026-abcdef123456';
@@ -496,6 +609,7 @@ async function main() {
       const keyStatus = await api('GET', '/api/teacher/gemini-key/status', 'tok-teacher-new');
       assert.equal(keyStatus.status, 200);
       assert.equal(keyStatus.json.connected, false);
+      assert.equal(keyStatus.json.configuredModel, 'gemini-3.8-flash', 'Status must expose configuredModel even before key connection');
     });
 
     // TEST 05
@@ -508,46 +622,94 @@ async function main() {
     });
 
     // TEST 06
-    await runTest('TEST 06', 'Giáo viên nhập Gemini API key hợp lệ -> kiểm tra, mã hóa AES-256-GCM và lưu an toàn', async () => {
+    await runTest('TEST 06', 'Hỗ trợ khóa AQ. (giữ nguyên dấu chấm, chữ hoa/thường, cắt khoảng trắng đầu/cuối) và khóa AIza qua x-goog-api-key', async () => {
       geminiMockMode = 'ok';
-      const testEncoded = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
-        apiKeyEncoded: Buffer.from(VALID_KEY_A, 'utf8').toString('base64'),
-      });
-      assert.equal(testEncoded.status, 200);
-      assert.equal(testEncoded.json.valid, true);
 
+      // Kiểm tra cắt khoảng trắng 2 đầu và giữ nguyên dấu chấm + tiền tố AQ.
+      const aqTrimCheck = validatePersonalGeminiApiKeyFormat(`   ${VALID_AQ_KEY_A}  \n`);
+      assert.equal(aqTrimCheck.valid, true, 'AQ. key MUST NOT be rejected by format validation');
+      assert.equal(aqTrimCheck.cleaned, VALID_AQ_KEY_A, 'AQ. key dots, case, and prefix MUST be preserved verbatim');
+
+      // Kiểm tra khóa AIza vẫn được chấp nhận về mặt đầu vào
+      const aizaCheck = validatePersonalGeminiApiKeyFormat(`  ${VALID_KEY_A}  `);
+      assert.equal(aizaCheck.valid, true, 'AIza key MUST NOT be rejected by format validation');
+      assert.equal(aizaCheck.cleaned, VALID_KEY_A);
+
+      // Kiểm tra khóa có khoảng trắng bên trong bị từ chối hợp lệ (không phải UNSUPPORTED_KEY_TYPE)
+      const innerSpace = validatePersonalGeminiApiKeyFormat('AQ.abc def.123');
+      assert.equal(innerSpace.valid, false);
+      assert.equal(innerSpace.code, 'API_KEY_INVALID');
+
+      // Gửi khóa AQ. có khoảng trắng đầu/cuối qua endpoint /test
+      const testAq = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKeyEncoded: Buffer.from(`  ${VALID_AQ_KEY_A}  `, 'utf8').toString('base64'),
+      });
+      assert.equal(testAq.status, 200);
+      assert.equal(testAq.json.valid, true);
+      assert.equal(testAq.json.keyAuthenticated, true);
+      assert.ok(Array.isArray(testAq.json.availableModels) && testAq.json.availableModels.length > 0);
+      assert.equal(
+        lastGeminiCapturedHeaders['x-goog-api-key'],
+        VALID_AQ_KEY_A,
+        'Backend MUST send exact AQ. key with dots via x-goog-api-key header'
+      );
+      assert.ok(
+        !lastGeminiCapturedHeaders['authorization'],
+        'Backend MUST NEVER send API key as OAuth Bearer Authorization header'
+      );
+      assert.ok(
+        lastGeminiCapturedUrl.startsWith('https://generativelanguage.googleapis.com'),
+        'Backend MUST call Gemini Developer API endpoint (generativelanguage.googleapis.com)'
+      );
+      assert.ok(!testAq.rawText.includes(VALID_AQ_KEY_A), 'Plaintext AQ. key MUST NEVER appear in test response');
+
+      // Lưu khóa AQ. vào kho mã hóa AES-256-GCM
       const saveRes = await api('POST', '/api/teacher/gemini-key/save', 'tok-teacher-a', {
-        apiKeyEncoded: Buffer.from(VALID_KEY_A, 'utf8').toString('base64'),
+        apiKeyEncoded: Buffer.from(`  ${VALID_AQ_KEY_A}  `, 'utf8').toString('base64'),
       });
       assert.equal(saveRes.status, 200);
       assert.equal(saveRes.json.connected, true);
       assert.equal(saveRes.json.configuredModel, 'gemini-3.8-flash');
-      assert.ok(!saveRes.rawText.includes(VALID_KEY_A), 'Plaintext key MUST NEVER appear in response');
-      assert.equal(saveRes.json.maskedHint, maskApiKeyHint(VALID_KEY_A));
+      assert.ok(!saveRes.rawText.includes(VALID_AQ_KEY_A), 'Plaintext AQ. key MUST NEVER appear in save response');
+      assert.equal(saveRes.json.maskedHint, maskApiKeyHint(VALID_AQ_KEY_A));
 
       const storedVault = firestoreStore.get('users/uid_teacher_a/ai_key_vault/gemini');
       assert.ok(storedVault, 'Vault doc must exist in Firestore');
-      assert.ok(!JSON.stringify(storedVault).includes(VALID_KEY_A), 'Firestore vault must store ciphertext only');
+      assert.ok(!JSON.stringify(storedVault).includes(VALID_AQ_KEY_A), 'Firestore vault must store ciphertext only');
       assert.equal(storedVault.alg, 'aes-256-gcm');
 
+      // Tải lại trang (GET /status) vẫn giữ trạng thái kết nối đã lưu hợp lệ
       const statusAfterReload = await api('GET', '/api/teacher/gemini-key/status', 'tok-teacher-a');
       assert.equal(statusAfterReload.status, 200);
       assert.equal(statusAfterReload.json.connected, true);
       assert.equal(statusAfterReload.json.configuredModel, 'gemini-3.8-flash');
 
+      // Kiểm tra kết nối bằng khóa đã lưu (giải mã đúng khóa AQ. nguyên vẹn)
       const testLive = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
         useSaved: true,
       });
       assert.equal(testLive.status, 200);
       assert.equal(testLive.json.ok, true);
       assert.equal(testLive.json.configuredModel, 'gemini-3.8-flash');
+      assert.equal(lastGeminiCapturedHeaders['x-goog-api-key'], VALID_AQ_KEY_A);
+
+      // Endpoint đọc danh sách model khả dụng hoạt động với khóa đã lưu
+      const modelsRes = await api('POST', '/api/teacher/gemini-key/models', 'tok-teacher-a', {
+        useSaved: true,
+      });
+      assert.equal(modelsRes.status, 200);
+      assert.equal(modelsRes.json.ok, true);
+      assert.ok(Array.isArray(modelsRes.json.models));
+      const modelIds = (modelsRes.json.models as Array<{ id: string }>).map((m) => m.id);
+      assert.ok(modelIds.includes('gemini-4-hydrogen'), 'Should include standard text model');
+      assert.ok(!modelIds.includes('gemini-embedding-2'), 'Should exclude non-text embedding model');
     });
 
     // TEST 07
-    await runTest('TEST 07', 'Xử lý chính xác key sai/400/401/403/404/429/500/503/mạng/timeout & giữ nguyên key cũ khi đổi lỗi', async () => {
-      const nonGemini = validatePersonalGeminiApiKeyFormat('sk-proj-1234567890abcdef1234567890');
-      assert.equal(nonGemini.valid, false);
-      assert.equal(nonGemini.code, 'UNSUPPORTED_KEY_TYPE');
+    await runTest('TEST 07', 'Phân biệt chính xác API_KEY_INVALID/UNAUTHENTICATED/ACCESS_TOKEN_TYPE_UNSUPPORTED/PERMISSION_DENIED/MODEL_NOT_FOUND/RESOURCE_EXHAUSTED/503/NETWORK_ERROR & giữ nguyên key cũ khi lỗi', async () => {
+      // Định dạng lạ (nhưng không có khoảng trắng/ký tự điều khiển) KHÔNG bị chặn cứng bằng UNSUPPORTED_KEY_TYPE mà đi tới xác thực thực tế
+      const futureFormat = validatePersonalGeminiApiKeyFormat('FUTURE_KEY_2027.alpha_beta-999');
+      assert.equal(futureFormat.valid, true, 'Future key formats must be verified live against Google, not blocked by prefix');
 
       const vaultBeforeFailedUpdate = JSON.stringify(
         firestoreStore.get('users/uid_teacher_a/ai_key_vault/gemini')
@@ -555,25 +717,82 @@ async function main() {
       geminiMockMode = 'invalid_400';
       geminiRequestCount = 0;
       const badSave = await api('POST', '/api/teacher/gemini-key/save', 'tok-teacher-a', {
-        apiKey: 'AIzaSyINVALIDKEY123456789012345678901234',
+        apiKey: 'AQ.INVALID_KEY_FROM_USER.9999',
       });
       assert.equal(badSave.status, 400);
-      assert.equal(badSave.json.code, 'INVALID_API_KEY');
-      assert.equal(geminiRequestCount, 1, 'HTTP 400 must NOT trigger retries');
+      assert.equal(badSave.json.code, 'API_KEY_INVALID');
+      assert.equal(geminiRequestCount, 1, 'API_KEY_INVALID must NOT trigger retries');
       assert.equal(
         JSON.stringify(firestoreStore.get('users/uid_teacher_a/ai_key_vault/gemini')),
         vaultBeforeFailedUpdate,
         'Existing valid key MUST be preserved when new key verification fails'
       );
 
-      assert.equal(classifyGeminiApiError({ status: 401, message: 'UNAUTHENTICATED' }).code, 'INVALID_API_KEY');
-      assert.equal(classifyGeminiApiError({ status: 403, message: 'PERMISSION_DENIED' }).code, 'GEMINI_PERMISSION_DENIED');
-      assert.equal(classifyGeminiApiError({ status: 404, message: 'model not found' }).code, 'GEMINI_MODEL_UNAVAILABLE');
-      assert.equal(classifyGeminiApiError({ status: 429, message: 'RESOURCE_EXHAUSTED' }).code, 'GEMINI_RATE_LIMITED');
-      assert.equal(classifyGeminiApiError({ status: 500, message: 'INTERNAL' }).code, 'GEMINI_UPSTREAM_ERROR');
-      assert.equal(classifyGeminiApiError({ status: 503, message: 'UNAVAILABLE' }).code, 'GEMINI_SERVICE_UNAVAILABLE');
-      assert.equal(classifyGeminiApiError(new TypeError('fetch failed: ECONNRESET')).code, 'GEMINI_NETWORK_ERROR');
+      // Kiểm tra riêng lỗi MODEL_NOT_FOUND: API key vẫn đã xác thực với Google, KHÔNG kết luận sai key và KHÔNG tự chuyển sang Pro
+      geminiMockMode = 'ok';
+      const missingModelRes = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKey: VALID_AQ_KEY_A,
+        model: 'gemini-99-nonexistent',
+      });
+      assert.equal(missingModelRes.status, 404);
+      assert.equal(missingModelRes.json.code, 'MODEL_NOT_FOUND');
+      assert.equal(missingModelRes.json.keyAuthenticated, true, 'MODEL_NOT_FOUND must preserve keyAuthenticated=true');
+      assert.equal(missingModelRes.json.configuredModel, 'gemini-99-nonexistent', 'Must NOT auto-switch to a paid model without user consent');
+      assert.ok(Array.isArray(missingModelRes.json.availableModels) && missingModelRes.json.availableModels.length > 0);
+
+      // Khi giáo viên KHÔNG chỉ định model cụ thể và GEMINI_MODEL mặc định không được khóa hỗ trợ,
+      // hệ thống tự chọn model TIÊU CHUẨN thực tế được API hỗ trợ (tuyệt đối không tự nhảy sang model Pro)
+      const prevEnvModelForFallback = process.env.GEMINI_MODEL;
+      process.env.GEMINI_MODEL = 'gemini-99-default-unavailable';
+      try {
+        const autoStandardRes = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+          apiKey: VALID_AQ_KEY_A,
+        });
+        assert.equal(autoStandardRes.status, 200);
+        assert.equal(autoStandardRes.json.valid, true);
+        assert.equal(autoStandardRes.json.configuredModel, 'gemini-4-hydrogen', 'Must auto-select recommended standard model, never Pro');
+      } finally {
+        process.env.GEMINI_MODEL = prevEnvModelForFallback;
+      }
+
+      // Kiểm tra lỗi vượt hạn mức RESOURCE_EXHAUSTED (HTTP 429) không retry lặp vô hạn
+      geminiMockMode = 'quota_429';
+      geminiRequestCount = 0;
+      const quotaRes = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKey: VALID_AQ_KEY_A,
+      });
+      assert.equal(quotaRes.status, 429);
+      assert.equal(quotaRes.json.code, 'RESOURCE_EXHAUSTED');
+      assert.equal(geminiRequestCount, 1, 'HTTP 429 must NOT trigger automatic retries');
+
+      // Kiểm tra lỗi ACCESS_TOKEN_TYPE_UNSUPPORTED và UNAUTHENTICATED
+      geminiMockMode = 'access_token_unsupported';
+      const tokenTypeRes = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKey: VALID_AQ_KEY_A,
+      });
+      assert.equal(tokenTypeRes.status, 400);
+      assert.equal(tokenTypeRes.json.code, 'ACCESS_TOKEN_TYPE_UNSUPPORTED');
+
+      geminiMockMode = 'unauth_401';
+      const unauthRes = await api('POST', '/api/teacher/gemini-key/test', 'tok-teacher-a', {
+        apiKey: VALID_AQ_KEY_A,
+      });
+      assert.equal(unauthRes.status, 401);
+      assert.equal(unauthRes.json.code, 'UNAUTHENTICATED');
+
+      // Kiểm tra đơn vị classifyGeminiApiError cho toàn bộ nhóm lỗi chuẩn hóa
+      assert.equal(classifyGeminiApiError({ status: 400, message: 'API_KEY_INVALID' }).code, 'API_KEY_INVALID');
+      assert.equal(classifyGeminiApiError({ status: 401, message: 'UNAUTHENTICATED' }).code, 'UNAUTHENTICATED');
+      assert.equal(classifyGeminiApiError({ status: 401, message: 'ACCESS_TOKEN_TYPE_UNSUPPORTED' }).code, 'ACCESS_TOKEN_TYPE_UNSUPPORTED');
+      assert.equal(classifyGeminiApiError({ status: 403, message: 'PERMISSION_DENIED' }).code, 'PERMISSION_DENIED');
+      assert.equal(classifyGeminiApiError({ status: 404, message: 'model not found' }).code, 'MODEL_NOT_FOUND');
+      assert.equal(classifyGeminiApiError({ status: 429, message: 'RESOURCE_EXHAUSTED' }).code, 'RESOURCE_EXHAUSTED');
+      assert.equal(classifyGeminiApiError({ status: 500, message: 'INTERNAL' }).code, 'BACKEND_ERROR');
+      assert.equal(classifyGeminiApiError({ status: 503, message: 'UNAVAILABLE' }).code, 'SERVICE_UNAVAILABLE');
+      assert.equal(classifyGeminiApiError(new TypeError('fetch failed: ECONNRESET')).code, 'NETWORK_ERROR');
       assert.equal(isRetryableGeminiError({ status: 400, message: 'INVALID_ARGUMENT' }), false);
+      assert.equal(isRetryableGeminiError({ status: 401, message: 'UNAUTHENTICATED' }), false);
+      assert.equal(isRetryableGeminiError({ status: 429, message: 'RESOURCE_EXHAUSTED' }), false);
       assert.equal(isRetryableGeminiError({ status: 503, message: 'UNAVAILABLE' }), true);
 
       const prevSecret = process.env.API_KEY_ENCRYPTION_SECRET;
@@ -609,16 +828,23 @@ async function main() {
     });
 
     // TEST 08
-    await runTest('TEST 08', 'Hai giáo viên dùng 2 Gemini API key độc lập; tuyệt đối không giải mã chéo UID', async () => {
+    await runTest('TEST 08', 'Hai giáo viên dùng 2 Gemini API key độc lập (GV A dùng AQ., GV B dùng AIza); không giải mã chéo UID', async () => {
       geminiMockMode = 'ok';
       const saveB = await api('POST', '/api/teacher/gemini-key/save', 'tok-teacher-b', {
         apiKey: VALID_KEY_B,
       });
       assert.equal(saveB.status, 200);
       assert.equal(saveB.json.maskedHint, maskApiKeyHint(VALID_KEY_B));
+      assert.equal(lastGeminiCapturedHeaders['x-goog-api-key'], VALID_KEY_B);
 
-      const envA = encryptPersonalApiKey('uid_teacher_a', VALID_KEY_A);
-      assert.equal(decryptPersonalApiKey('uid_teacher_a', envA), VALID_KEY_A);
+      // Xác nhận gọi AI của GV A dùng đúng khóa AQ. của GV A và GV B dùng đúng khóa AIza của GV B
+      await api('POST', '/api/gemini/analyze', 'tok-teacher-a', { prompt: 'Kiểm tra cô lập GV A' });
+      assert.equal(lastGeminiCapturedHeaders['x-goog-api-key'], VALID_AQ_KEY_A);
+      await api('POST', '/api/gemini/analyze', 'tok-teacher-b', { prompt: 'Kiểm tra cô lập GV B' });
+      assert.equal(lastGeminiCapturedHeaders['x-goog-api-key'], VALID_KEY_B);
+
+      const envA = encryptPersonalApiKey('uid_teacher_a', VALID_AQ_KEY_A);
+      assert.equal(decryptPersonalApiKey('uid_teacher_a', envA), VALID_AQ_KEY_A);
       assert.throws(
         () => decryptPersonalApiKey('uid_teacher_b', envA),
         (err: unknown) => err instanceof VaultStorageError && err.code === 'VAULT_UID_MISMATCH',
@@ -642,6 +868,10 @@ async function main() {
       assert.ok(!redacted.includes('079204001234'));
       assert.ok(!redacted.includes('test.parent@gmail.com'));
       assert.ok(!sanitizeForLog(`Bearer ${VALID_KEY_A}`).includes(VALID_KEY_A));
+      assert.ok(!sanitizeForLog(`x-goog-api-key: ${VALID_AQ_KEY_A}`).includes(VALID_AQ_KEY_A), 'AQ. key MUST be redacted from logs');
+      assert.ok(!sanitizeForLog(`error with key=${VALID_AQ_KEY_A}`).includes(VALID_AQ_KEY_A), 'AQ. key in query/message MUST be redacted');
+      const aqWithBase64 = 'AQ.Ab8RN6+Sample/Key=2026.xyz';
+      assert.ok(!sanitizeForLog(`failed using ${aqWithBase64}`).includes(aqWithBase64), 'AQ. key with +/= chars MUST be redacted from logs');
 
       const crossClassRes = await api('POST', '/api/gemini/analyze', 'tok-teacher-b', {
         prompt: 'Thử đọc lớp của GV khác',
@@ -816,7 +1046,7 @@ async function main() {
       const statusAgain = await api('GET', '/api/teacher/gemini-key/status', 'tok-teacher-a');
       assert.equal(statusAgain.status, 200);
       assert.equal(statusAgain.json.connected, true);
-      assert.equal(statusAgain.json.maskedHint, maskApiKeyHint(VALID_KEY_A));
+      assert.equal(statusAgain.json.maskedHint, maskApiKeyHint(VALID_AQ_KEY_A));
 
       const revokeRes = await api('POST', '/api/admin/teachers/uid_teacher_new/status', 'tok-admin', {
         status: 'revoked',
@@ -872,14 +1102,14 @@ async function main() {
         prompt: 'Kiểm tra lỗi 503',
       });
       assert.equal(ai503.status, 503);
-      assert.equal(ai503.json.code, 'GEMINI_SERVICE_UNAVAILABLE');
+      assert.equal(ai503.json.code, 'SERVICE_UNAVAILABLE');
 
       geminiMockMode = 'network_error';
       const aiNet = await api('POST', '/api/gemini/analyze', 'tok-teacher-a', {
         prompt: 'Kiểm tra lỗi mạng',
       });
       assert.equal(aiNet.status, 503);
-      assert.equal(aiNet.json.code, 'GEMINI_NETWORK_ERROR');
+      assert.equal(aiNet.json.code, 'NETWORK_ERROR');
 
       const healthStillOk = await api('GET', '/api/health');
       assert.equal(healthStillOk.status, 200);
@@ -887,10 +1117,15 @@ async function main() {
     });
 
     // TEST 21
-    await runTest('TEST 21', 'Kiểm tra tĩnh bảo mật: không hardcode admin ở frontend, không lộ secret trong .env.example', () => {
+    await runTest('TEST 21', 'Kiểm tra tĩnh bảo mật & đồng bộ Vercel: không còn UNSUPPORTED_KEY_TYPE hay startsWith(AIza), không hardcode admin/secret', () => {
       const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
       const firebaseSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/firebase.ts'), 'utf8');
+      const vaultSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/geminiKeyVault.ts'), 'utf8');
+      const serverAppSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/app.ts'), 'utf8');
+      const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/GeminiKeySetupPanel.tsx'), 'utf8');
+      const apiEntrySrc = fs.readFileSync(path.resolve(process.cwd(), 'api/index.ts'), 'utf8');
       const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+
       assert.ok(!appSrc.includes('PRIMARY_ADMIN_EMAIL'), 'src/App.tsx must NOT reference PRIMARY_ADMIN_EMAIL');
       assert.ok(!firebaseSrc.includes('PRIMARY_ADMIN_EMAIL'), 'src/firebase.ts must NOT export PRIMARY_ADMIN_EMAIL');
       assert.ok(!appSrc.includes('handleSeedSampleStudents'), 'Sample 8-student seeder must be removed from App.tsx');
@@ -898,6 +1133,27 @@ async function main() {
       assert.ok(envExample.includes('ADMIN_UIDS='), '.env.example must document ADMIN_UIDS');
       assert.ok(envExample.includes('GEMINI_MODEL='), '.env.example must document GEMINI_MODEL');
       assert.ok(envExample.includes('API_KEY_ENCRYPTION_SECRET='), '.env.example must document API_KEY_ENCRYPTION_SECRET');
+
+      // Xác nhận loại bỏ triệt để UNSUPPORTED_KEY_TYPE và quy tắc startsWith('AIza') trên cả frontend lẫn backend
+      for (const [label, src] of [
+        ['geminiKeyVault.ts', vaultSrc],
+        ['server/app.ts', serverAppSrc],
+        ['GeminiKeySetupPanel.tsx', panelSrc],
+        ['App.tsx', appSrc],
+        ['api/index.ts', apiEntrySrc],
+      ] as const) {
+        assert.ok(!src.includes('UNSUPPORTED_KEY_TYPE'), `${label} must NOT contain UNSUPPORTED_KEY_TYPE`);
+        assert.ok(!/startsWith\s*\(\s*['"]AIza/.test(src), `${label} must NOT contain startsWith("AIza")`);
+      }
+      assert.ok(apiEntrySrc.includes('../src/server/app.js'), 'Vercel api/index.ts must re-export src/server/app.js');
+      assert.ok(
+        panelSrc.includes('https://aistudio.google.com/apikey'),
+        'UI must link LẤY GEMINI API KEY to https://aistudio.google.com/apikey'
+      );
+      assert.ok(
+        panelSrc.includes('Dán Gemini API key của bạn tại đây...'),
+        'UI must use updated placeholder'
+      );
     });
   } finally {
     globalThis.fetch = originalFetch;

@@ -663,6 +663,187 @@ service cloud.firestore {
         data.updatedAtMs is number;
     }
 
+    function isValidFlexibleEmulationConfig(data, userId, workspaceId) {
+      return hasValidOwnerAndTimestamps(data, userId) &&
+        data.keys().hasAll([
+          'ownerUid', 'workspaceId', 'emulationMethod', 'version', 'effectiveFromWeek',
+          'effectiveDate', 'updatedBy', 'updatedAtMs', 'basePoints', 'commonViolationPoints',
+          'speakingPoints', 'rankingMode', 'allowExceedBase', 'allowNegative',
+          'commonViolationRequiresApproval', 'speakingRequiresApproval', 'semester1EndWeek',
+          'commonViolations', 'specialViolations', 'otherBonusCatalog', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workspaceId', 'emulationMethod', 'version', 'effectiveFromWeek',
+          'effectiveDate', 'updatedBy', 'updatedAtMs', 'basePoints', 'commonViolationPoints',
+          'speakingPoints', 'rankingMode', 'allowExceedBase', 'allowNegative',
+          'commonViolationRequiresApproval', 'speakingRequiresApproval', 'semester1EndWeek',
+          'commonViolations', 'specialViolations', 'otherBonusCatalog', 'createdAt', 'updatedAt'
+        ]) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
+        data.emulationMethod in ['abc', 'flexible_points'] &&
+        data.version is number && data.version >= 1 && data.version <= 100000 &&
+        data.effectiveFromWeek is number && data.effectiveFromWeek >= 1 && data.effectiveFromWeek <= 35 &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 30 &&
+        data.updatedBy is string && data.updatedBy.size() <= 200 &&
+        data.updatedAtMs is number &&
+        data.basePoints is number && data.basePoints >= 0 && data.basePoints <= 100000 &&
+        data.commonViolationPoints is number && data.commonViolationPoints >= 0 && data.commonViolationPoints <= 10000 &&
+        data.speakingPoints is number && data.speakingPoints >= 0 && data.speakingPoints <= 10000 &&
+        data.rankingMode in ['average', 'total'] &&
+        data.allowExceedBase is bool &&
+        data.allowNegative is bool &&
+        data.commonViolationRequiresApproval is bool &&
+        data.speakingRequiresApproval is bool &&
+        data.semester1EndWeek is number && data.semester1EndWeek >= 1 && data.semester1EndWeek <= 34 &&
+        data.commonViolations is list && data.commonViolations.size() <= 60 &&
+        data.specialViolations is list && data.specialViolations.size() <= 60 &&
+        data.otherBonusCatalog is list && data.otherBonusCatalog.size() <= 40;
+    }
+
+    function isValidFlexibleEmulationRecord(data, userId, workspaceId) {
+      return hasValidOwnerAndTimestamps(data, userId) &&
+        data.keys().hasAll([
+          'ownerUid', 'workspaceId', 'classId', 'academicYearId', 'studentId', 'studentCode',
+          'studentName', 'teamId', 'weekId', 'weekNumber', 'weekLabel', 'eventDate',
+          'subjectOrPeriod', 'eventType', 'originalContent', 'normalizedContent',
+          'categoryId', 'categoryName', 'severity', 'quantity', 'configuredPoint',
+          'approvedPoint', 'configVersion', 'status', 'classificationNote', 'idempotencyKey',
+          'submittedBy', 'submittedByUid', 'submittedByRole', 'submittedAtMs',
+          'approvedBy', 'approvedByUid', 'approvedAtMs', 'adjustmentReason', 'note',
+          'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workspaceId', 'classId', 'academicYearId', 'studentId', 'studentCode',
+          'studentName', 'teamId', 'weekId', 'weekNumber', 'weekLabel', 'eventDate',
+          'subjectOrPeriod', 'eventType', 'originalContent', 'normalizedContent',
+          'categoryId', 'categoryName', 'severity', 'quantity', 'configuredPoint',
+          'approvedPoint', 'configVersion', 'status', 'classificationNote', 'idempotencyKey',
+          'submittedBy', 'submittedByUid', 'submittedByRole', 'submittedAtMs',
+          'approvedBy', 'approvedByUid', 'approvedAtMs', 'adjustmentReason', 'note',
+          'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
+        data.classId is string && data.classId.size() <= 128 &&
+        data.academicYearId is string && data.academicYearId.size() <= 60 &&
+        data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 60 &&
+        data.studentCode is string && data.studentCode.size() > 0 && data.studentCode.size() <= 40 &&
+        data.studentName is string && data.studentName.size() > 0 && data.studentName.size() <= 150 &&
+        data.teamId is number && data.teamId >= 1 && data.teamId <= 20 &&
+        data.weekId is string && data.weekId.size() > 0 && data.weekId.size() <= 40 &&
+        data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 35 &&
+        data.weekLabel is string && data.weekLabel.size() <= 40 &&
+        data.eventDate is string && data.eventDate.size() <= 30 &&
+        data.subjectOrPeriod is string && data.subjectOrPeriod.size() <= 120 &&
+        data.eventType in ['common_violation', 'special_violation', 'speaking', 'other_bonus'] &&
+        data.originalContent is string && data.originalContent.size() > 0 && data.originalContent.size() <= 1000 &&
+        data.normalizedContent is string && data.normalizedContent.size() <= 1000 &&
+        data.categoryId is string && data.categoryId.size() <= 80 &&
+        data.categoryName is string && data.categoryName.size() <= 200 &&
+        data.severity in ['normal', 'special', 'positive'] &&
+        data.quantity is number && data.quantity >= 1 && data.quantity <= 100 &&
+        data.configuredPoint is number && data.configuredPoint >= 0 && data.configuredPoint <= 10000 &&
+        data.approvedPoint is number && data.approvedPoint >= 0 && data.approvedPoint <= 10000 &&
+        data.configVersion is number && data.configVersion >= 1 &&
+        data.status in ['pending', 'needs_confirmation', 'needs_revision', 'approved', 'rejected', 'cancelled'] &&
+        data.classificationNote is string && data.classificationNote.size() <= 500 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() <= 128 &&
+        data.submittedBy is string && data.submittedBy.size() <= 150 &&
+        data.submittedByUid is string && data.submittedByUid.size() > 0 && data.submittedByUid.size() <= 128 &&
+        data.submittedByRole is string && data.submittedByRole.size() <= 60 &&
+        data.submittedAtMs is number &&
+        data.approvedBy is string && data.approvedBy.size() <= 200 &&
+        data.approvedByUid is string && data.approvedByUid.size() <= 128 &&
+        data.approvedAtMs is number &&
+        data.adjustmentReason is string && data.adjustmentReason.size() <= 600 &&
+        data.note is string && data.note.size() <= 600 &&
+        data.updatedAtMs is number;
+    }
+
+    function isValidFlexibleWeekSnapshot(data, userId, workspaceId) {
+      return hasValidOwnerAndTimestamps(data, userId) &&
+        data.keys().hasAll([
+          'ownerUid', 'workspaceId', 'weekNumber', 'weekLabel', 'status', 'configVersion',
+          'basePoints', 'rankingMode', 'allowExceedBase', 'allowNegative', 'memberRoster',
+          'studentSummaries', 'teamStats', 'lockedBy', 'lockedAtMs', 'reopenReason',
+          'reopenedBy', 'reopenedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workspaceId', 'weekNumber', 'weekLabel', 'status', 'configVersion',
+          'basePoints', 'rankingMode', 'allowExceedBase', 'allowNegative', 'memberRoster',
+          'studentSummaries', 'teamStats', 'lockedBy', 'lockedAtMs', 'reopenReason',
+          'reopenedBy', 'reopenedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
+        data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 35 &&
+        data.weekLabel is string && data.weekLabel.size() <= 40 &&
+        data.status in ['locked', 'reopened'] &&
+        data.configVersion is number && data.configVersion >= 1 &&
+        data.basePoints is number && data.basePoints >= 0 &&
+        data.rankingMode in ['average', 'total'] &&
+        data.allowExceedBase is bool &&
+        data.allowNegative is bool &&
+        data.memberRoster is list && data.memberRoster.size() <= 200 &&
+        data.studentSummaries is map &&
+        data.teamStats is list && data.teamStats.size() <= 20 &&
+        data.lockedBy is string && data.lockedBy.size() <= 200 &&
+        data.lockedAtMs is number &&
+        data.reopenReason is string && data.reopenReason.size() <= 600 &&
+        data.reopenedBy is string && data.reopenedBy.size() <= 200 &&
+        data.reopenedAtMs is number &&
+        data.updatedAtMs is number;
+    }
+
+    function isValidFlexibleTeamHistory(data, userId, workspaceId) {
+      return data.keys().hasAll([
+          'ownerUid', 'workspaceId', 'studentId', 'studentCode', 'studentName',
+          'fromTeam', 'toTeam', 'effectiveWeek', 'effectiveDate', 'changedBy', 'timestampMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workspaceId', 'studentId', 'studentCode', 'studentName',
+          'fromTeam', 'toTeam', 'effectiveWeek', 'effectiveDate', 'changedBy', 'timestampMs', 'createdAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId &&
+        data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
+        data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 60 &&
+        data.studentCode is string && data.studentCode.size() > 0 && data.studentCode.size() <= 40 &&
+        data.studentName is string && data.studentName.size() <= 150 &&
+        data.fromTeam is number && data.fromTeam >= 0 && data.fromTeam <= 20 &&
+        data.toTeam is number && data.toTeam >= 0 && data.toTeam <= 20 &&
+        data.effectiveWeek is number && data.effectiveWeek >= 1 && data.effectiveWeek <= 35 &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 30 &&
+        data.changedBy is string && data.changedBy.size() <= 200 &&
+        data.timestampMs is number &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFlexibleAuditLog(data, userId, workspaceId) {
+      return data.keys().hasAll([
+          'ownerUid', 'workspaceId', 'action', 'targetType', 'targetId', 'studentId',
+          'weekId', 'summary', 'reason', 'beforeJson', 'afterJson',
+          'actorUid', 'actorEmail', 'timestampMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'workspaceId', 'action', 'targetType', 'targetId', 'studentId',
+          'weekId', 'summary', 'reason', 'beforeJson', 'afterJson',
+          'actorUid', 'actorEmail', 'timestampMs', 'createdAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId &&
+        data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 120 &&
+        data.targetType in ['record', 'config', 'week', 'team_transfer'] &&
+        data.targetId is string && data.targetId.size() <= 128 &&
+        data.studentId is string && data.studentId.size() <= 60 &&
+        data.weekId is string && data.weekId.size() <= 40 &&
+        data.summary is string && data.summary.size() <= 600 &&
+        data.reason is string && data.reason.size() <= 600 &&
+        data.beforeJson is string && data.beforeJson.size() <= 3000 &&
+        data.afterJson is string && data.afterJson.size() <= 3000 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorEmail is string && data.actorEmail.size() <= 200 &&
+        data.timestampMs is number &&
+        data.createdAt is timestamp;
+    }
+
     // ========================================================================
     // COLLECTION MATCH BLOCKS
     // ========================================================================
@@ -1289,6 +1470,137 @@ service cloud.firestore {
             incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['moetCode', 'studentName', 'recipientName', 'purpose', 'salutation', 'tone', 'incidentStatus', 'currentDraft', 'teacherEdited', 'status', 'approvedByEmail', 'approvedAtMs', 'versions', 'updatedAt']);
           allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(messageId) && isApprovedTeacher(userId);
+        }
+
+        // ====================================================================
+        // PHÂN HỆ THI ĐUA TÍCH LŨY ĐIỂM LINH HOẠT & HỒ SƠ RÈN LUYỆN CÁ NHÂN
+        // ====================================================================
+        match /flexible_emulation_config/{configId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) && (
+            isApprovedTeacher(userId) ||
+            officerHasAnyTeamLeaderRole(userId, workspaceId)
+          );
+          allow list: if isApprovedTeacher(userId) || officerHasAnyTeamLeaderRole(userId, workspaceId);
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) &&
+            isApprovedTeacher(userId) &&
+            parentUserExists(userId) &&
+            isValidFlexibleEmulationConfig(incoming(), userId, workspaceId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) &&
+            isApprovedTeacher(userId) &&
+            isValidFlexibleEmulationConfig(incoming(), userId, workspaceId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().workspaceId == existing().workspaceId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time;
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) && isApprovedTeacher(userId);
+        }
+
+        match /flexible_emulation_records/{recordId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) && (
+            isApprovedTeacher(userId) ||
+            (
+              officerHasAnyTeamLeaderRole(userId, workspaceId) &&
+              resource != null &&
+              resource.data.teamId == officerMembership().assignedTeam
+            )
+          );
+          allow list: if isApprovedTeacher(userId) || (
+            officerHasAnyTeamLeaderRole(userId, workspaceId) &&
+            resource.data.teamId == officerMembership().assignedTeam
+          );
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) &&
+            parentUserExists(userId) &&
+            isValidFlexibleEmulationRecord(incoming(), userId, workspaceId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            (
+              isApprovedTeacher(userId) ||
+              (
+                officerHasAnyTeamLeaderRole(userId, workspaceId) &&
+                incoming().teamId == officerMembership().assignedTeam &&
+                incoming().submittedByUid == request.auth.uid &&
+                incoming().status in ['pending', 'needs_confirmation'] &&
+                incoming().approvedPoint == 0 &&
+                incoming().approvedBy == '' &&
+                incoming().approvedByUid == '' &&
+                incoming().approvedAtMs == 0 &&
+                exists(/databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/students/$(incoming().studentCode)) &&
+                get(/databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/students/$(incoming().studentCode)).data.team == officerMembership().assignedTeam
+              )
+            );
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) &&
+            isValidFlexibleEmulationRecord(incoming(), userId, workspaceId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().workspaceId == existing().workspaceId &&
+            incoming().studentId == existing().studentId &&
+            incoming().studentCode == existing().studentCode &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            (
+              isApprovedTeacher(userId) ||
+              (
+                officerHasAnyTeamLeaderRole(userId, workspaceId) &&
+                existing().submittedByUid == request.auth.uid &&
+                existing().teamId == officerMembership().assignedTeam &&
+                incoming().teamId == existing().teamId &&
+                existing().status in ['pending', 'needs_confirmation', 'needs_revision'] &&
+                incoming().status in ['pending', 'needs_confirmation', 'cancelled'] &&
+                incoming().approvedPoint == 0 &&
+                incoming().approvedBy == '' &&
+                incoming().approvedByUid == '' &&
+                incoming().approvedAtMs == 0 &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'eventDate', 'subjectOrPeriod', 'originalContent', 'normalizedContent',
+                  'categoryId', 'categoryName', 'quantity', 'configuredPoint', 'status',
+                  'classificationNote', 'note', 'updatedAtMs', 'updatedAt'
+                ])
+              )
+            );
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) && isApprovedTeacher(userId);
+        }
+
+        match /flexible_emulation_weeks/{weekId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekId) && isApprovedTeacher(userId);
+          allow list: if isApprovedTeacher(userId);
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekId) &&
+            isApprovedTeacher(userId) &&
+            parentUserExists(userId) &&
+            isValidFlexibleWeekSnapshot(incoming(), userId, workspaceId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekId) &&
+            isApprovedTeacher(userId) &&
+            isValidFlexibleWeekSnapshot(incoming(), userId, workspaceId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().workspaceId == existing().workspaceId &&
+            incoming().weekNumber == existing().weekNumber &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time;
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekId) && isApprovedTeacher(userId);
+        }
+
+        match /flexible_emulation_team_history/{entryId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(entryId) && isApprovedTeacher(userId);
+          allow list: if isApprovedTeacher(userId);
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(entryId) &&
+            isApprovedTeacher(userId) &&
+            parentUserExists(userId) &&
+            isValidFlexibleTeamHistory(incoming(), userId, workspaceId) &&
+            incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
+
+        match /flexible_emulation_audit_logs/{logId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(logId) && isApprovedTeacher(userId);
+          allow list: if isApprovedTeacher(userId);
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(logId) &&
+            isApprovedTeacher(userId) &&
+            parentUserExists(userId) &&
+            isValidFlexibleAuditLog(incoming(), userId, workspaceId) &&
+            incoming().createdAt == request.time;
+          allow update, delete: if false;
         }
       }
     }

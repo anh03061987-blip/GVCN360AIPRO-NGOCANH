@@ -169,6 +169,7 @@ import {
   GeminiKeySetupPanel,
   INITIAL_GEMINI_KEY_STATUS,
   fetchTeacherGeminiKeyStatus,
+  getStoredPreferredGeminiModel,
   type TeacherGeminiKeyStatus,
 } from './components/GeminiKeySetupPanel';
 import {
@@ -6146,20 +6147,31 @@ Hãy viết báo cáo phân tích ngắn gọn, nhân văn bằng tiếng Việt
 2. Nhóm học sinh cần quan tâm hỗ trợ học tập bộ môn hoặc ôn thi tốt nghiệp THPT (chỉ nêu theo mã HS #xx đúng theo số liệu trên).
 3. Gợi ý 3 hoạt động sinh hoạt chủ nhiệm / phụ đạo thiết thực cho tuần tới.`;
 
-      const headers = await getAuthBearerHeaders();
-      const res = await fetch('/api/gemini/analyze', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ prompt, classId: classWorkspaceId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
+      const preferredModel = getStoredPreferredGeminiModel(user?.uid);
+      const result = await fetchAuthenticatedJson<{ text?: string; error?: string; code?: string }>(
+        '/api/gemini/analyze',
+        {
+          method: 'POST',
+          body: preferredModel
+            ? { prompt, classId: classWorkspaceId, model: preferredModel }
+            : { prompt, classId: classWorkspaceId },
+          timeoutMs: 54_000,
+        }
+      );
+      if (!result.ok || !result.data) {
+        if (
+          result.code === 'GEMINI_KEY_NOT_CONNECTED' ||
+          result.code === 'GEMINI_KEY_RECONNECT_REQUIRED' ||
+          result.code === 'API_KEY_INVALID' ||
+          result.code === 'UNAUTHENTICATED' ||
+          result.code === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+          result.code === 'MODEL_NOT_FOUND'
+        ) {
           setShowGeminiKeyModal(true);
         }
-        throw new Error(data.error || 'Không nhận được phản hồi từ máy chủ AI.');
+        throw new Error(result.error || 'Không nhận được phản hồi từ máy chủ AI.');
       }
-      setAiAnalysisResult(data.text || '');
+      setAiAnalysisResult(result.data.text || '');
       showToast('Gemini AI đã hoàn tất phân tích dữ liệu thật!');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi phân tích AI.';
@@ -6195,21 +6207,32 @@ Giọng văn: ${toneMap[commTone] || commTone}.
 Thi đua tuần: ${lockedWeeks.join(', ') || 'Chưa chốt tuần'}.
 Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
-      const headers = await getAuthBearerHeaders();
-      const res = await fetch('/api/gemini/parent-comm', {
+      const preferredModel = getStoredPreferredGeminiModel(user?.uid);
+      const result = await fetchAuthenticatedJson<{
+        message?: string;
+        reportCardDraft?: string;
+        error?: string;
+        code?: string;
+      }>('/api/gemini/parent-comm', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ prompt }),
+        body: preferredModel ? { prompt, model: preferredModel } : { prompt },
+        timeoutMs: 54_000,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
+      if (!result.ok || !result.data) {
+        if (
+          result.code === 'GEMINI_KEY_NOT_CONNECTED' ||
+          result.code === 'GEMINI_KEY_RECONNECT_REQUIRED' ||
+          result.code === 'API_KEY_INVALID' ||
+          result.code === 'UNAUTHENTICATED' ||
+          result.code === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+          result.code === 'MODEL_NOT_FOUND'
+        ) {
           setShowGeminiKeyModal(true);
         }
-        throw new Error(data.error || 'Không gọi được trợ lý AI soạn tin nhắn.');
+        throw new Error(result.error || 'Không gọi được trợ lý AI soạn tin nhắn.');
       }
-      setGeneratedMessage(data.message || '');
-      setGeneratedReportCardDraft(data.reportCardDraft || '');
+      setGeneratedMessage(result.data.message || '');
+      setGeneratedReportCardDraft(result.data.reportCardDraft || '');
       showToast('Gemini AI đã soạn xong tin nhắn phụ huynh & nhận xét học bạ!');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi soạn thảo AI.';

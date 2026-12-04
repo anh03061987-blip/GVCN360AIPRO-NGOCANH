@@ -17,7 +17,42 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import { fetchAuthenticatedJson } from '../firebase';
+import { auth, fetchAuthenticatedJson } from '../firebase';
+
+export interface AccessibleGeminiModelOption {
+  id: string;
+  displayName: string;
+  supportsGenerateContent: boolean;
+  tier: 'standard' | 'pro';
+  recommended: boolean;
+}
+
+const MODEL_PREF_KEY_PREFIX = 'gvcn360_gemini_model_';
+
+export function getStoredPreferredGeminiModel(uid?: string | null): string | undefined {
+  if (!uid || typeof window === 'undefined' || !window.localStorage) return undefined;
+  try {
+    const val = (window.localStorage.getItem(`${MODEL_PREF_KEY_PREFIX}${uid}`) || '').trim();
+    if (!val || !/^[a-z0-9][a-z0-9._-]{2,80}$/i.test(val)) return undefined;
+    return val;
+  } catch {
+    return undefined;
+  }
+}
+
+export function setStoredPreferredGeminiModel(uid: string | null | undefined, modelId: string): void {
+  if (!uid || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const cleaned = modelId.trim();
+    if (!cleaned) {
+      window.localStorage.removeItem(`${MODEL_PREF_KEY_PREFIX}${uid}`);
+    } else {
+      window.localStorage.setItem(`${MODEL_PREF_KEY_PREFIX}${uid}`, cleaned);
+    }
+  } catch {
+    // Bỏ qua nếu môi trường giới hạn localStorage
+  }
+}
 
 export interface TeacherGeminiKeyStatus {
   loading: boolean;
@@ -178,24 +213,39 @@ export function GeminiKeySetupPanel({
   const [isReloadingStatus, setIsReloadingStatus] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [availableModels, setAvailableModels] = useState<AccessibleGeminiModelOption[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>(() => {
+    const uid = auth.currentUser?.uid;
+    return getStoredPreferredGeminiModel(uid) || keyStatus.configuredModel || '';
+  });
+  const [hasExplicitModelSelection, setHasExplicitModelSelection] = useState<boolean>(() => {
+    const uid = auth.currentUser?.uid;
+    return Boolean(getStoredPreferredGeminiModel(uid));
+  });
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error' | 'info';
     code?: string;
+    keyAuthenticated?: boolean;
     message: string;
   } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const personalApiKeyUrl = teacherEmail
-    ? `https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(teacherEmail)}&continue=${encodeURIComponent(GEMINI_API_KEY_URL)}`
-    : `https://accounts.google.com/AccountChooser?continue=${encodeURIComponent(GEMINI_API_KEY_URL)}`;
+  const effectiveModelLabel = selectedModel || keyStatus.configuredModel || 'gemini-4-hydrogen';
 
   useEffect(() => {
     if (keyStatus.connected) {
       setIsReplacing(false);
     }
   }, [keyStatus.connected]);
+
+  useEffect(() => {
+    if (!hasExplicitModelSelection && !selectedModel && keyStatus.configuredModel) {
+      setSelectedModel(keyStatus.configuredModel);
+    }
+  }, [hasExplicitModelSelection, keyStatus.configuredModel, selectedModel]);
 
   const handleReloadStatusClick = async () => {
     setIsReloadingStatus(true);
@@ -227,11 +277,67 @@ export function GeminiKeySetupPanel({
     setConfirmDisconnect(false);
     setFeedback({
       type: 'info',
-      message: 'Nhập Gemini API key mới vào ô bên dưới, sau đó bấm "KIỂM TRA KẾT NỐI" hoặc "LƯU AN TOÀN".',
+      message: 'Dán Gemini API key mới vào ô bên dưới, sau đó bấm "KIỂM TRA KẾT NỐI" và "LƯU API KEY".',
     });
     setTimeout(() => {
       inputRef.current?.focus();
     }, 40);
+  };
+
+  const handleModelSelectionChange = (nextModel: string) => {
+    setSelectedModel(nextModel);
+    setHasExplicitModelSelection(Boolean(nextModel.trim()));
+    setStoredPreferredGeminiModel(auth.currentUser?.uid, nextModel);
+  };
+
+  const handleFetchAvailableModels = async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed && !keyStatus.connected) {
+      setFeedback({
+        type: 'error',
+        code: 'EMPTY_API_KEY',
+        message: 'Vui lòng dán Gemini API key cá nhân trước khi tải danh sách mô hình khả dụng.',
+      });
+      return;
+    }
+
+    setIsLoadingModels(true);
+    try {
+      const result = await fetchAuthenticatedJson<{
+        ok?: boolean;
+        configuredModel?: string;
+        models?: AccessibleGeminiModelOption[];
+        code?: string;
+        error?: string;
+      }>('/api/teacher/gemini-key/models', {
+        method: 'POST',
+        body: trimmed ? { apiKeyEncoded: encodeKeyForTransport(trimmed) } : { useSaved: true },
+        timeoutMs: 20_000,
+      });
+
+      if (!result.ok || !result.data?.ok) {
+        const errMsg = result.error || 'Không thể tải danh sách mô hình từ Google Gemini API.';
+        setFeedback({
+          type: 'error',
+          code: result.code || `HTTP_${result.status}`,
+          message: errMsg,
+        });
+        onToast?.(errMsg, 'error');
+        return;
+      }
+
+      const models = Array.isArray(result.data.models) ? result.data.models : [];
+      setAvailableModels(models);
+      setFeedback({
+        type: 'info',
+        message:
+          models.length > 0
+            ? `Đã tải ${models.length} mô hình tương thích được API key này hỗ trợ. Hãy chọn mô hình phù hợp rồi bấm "KIỂM TRA KẾT NỐI".`
+            : 'Google không trả về danh sách mô hình bổ sung cho khóa này.',
+      });
+    } finally {
+      setIsLoadingModels(false);
+    }
   };
 
   const handleTestConnection = async () => {
@@ -248,33 +354,49 @@ export function GeminiKeySetupPanel({
     setIsTesting(true);
     setFeedback(null);
     try {
+      const modelToUse = hasExplicitModelSelection ? selectedModel.trim() || undefined : undefined;
       const result = await fetchAuthenticatedJson<{
         ok?: boolean;
         valid?: boolean;
+        keyAuthenticated?: boolean;
         code?: string;
         message?: string;
         error?: string;
         maskedHint?: string;
         configuredModel?: string;
+        availableModels?: AccessibleGeminiModelOption[];
       }>('/api/teacher/gemini-key/test', {
         method: 'POST',
-        body: trimmed ? { apiKeyEncoded: encodeKeyForTransport(trimmed) } : { useSaved: true },
+        body: trimmed
+          ? { apiKeyEncoded: encodeKeyForTransport(trimmed), model: modelToUse }
+          : { useSaved: true, model: modelToUse },
         timeoutMs: 30_000,
       });
 
+      if (Array.isArray(result.data?.availableModels) && result.data.availableModels.length > 0) {
+        setAvailableModels(result.data.availableModels);
+      }
+
       if (!result.ok || !result.data?.valid) {
         const errMsg =
-          result.error || 'Kết nối Gemini API thất bại. Vui lòng kiểm tra lại API key.';
+          result.error || 'Kết nối Gemini API thất bại. Vui lòng kiểm tra lại API key hoặc mô hình.';
         if (!trimmed && keyStatus.connected) {
           onStatusUpdated({ ...keyStatus, liveVerifiedInSession: false });
         }
         setFeedback({
           type: 'error',
           code: result.code || `HTTP_${result.status}`,
+          keyAuthenticated: Boolean(result.data?.keyAuthenticated),
           message: errMsg,
         });
         onToast?.(errMsg, 'error');
         return;
+      }
+
+      const verifiedModel = result.data.configuredModel || modelToUse || keyStatus.configuredModel || '';
+      if (verifiedModel) {
+        setSelectedModel(verifiedModel);
+        setStoredPreferredGeminiModel(auth.currentUser?.uid, verifiedModel);
       }
 
       if (!trimmed && keyStatus.connected) {
@@ -282,13 +404,13 @@ export function GeminiKeySetupPanel({
           ...keyStatus,
           liveVerifiedInSession: true,
           lastVerifiedAtMs: Date.now(),
-          configuredModel: result.data.configuredModel || keyStatus.configuredModel,
+          configuredModel: verifiedModel || keyStatus.configuredModel,
         });
       }
       const okMsg =
         result.data.message ||
         `Đã kiểm tra kết nối thành công (${result.data.maskedHint || keyStatus.maskedHint}).`;
-      setFeedback({ type: 'success', code: 'OK', message: okMsg });
+      setFeedback({ type: 'success', code: 'OK', keyAuthenticated: true, message: okMsg });
       onToast?.(okMsg, 'success');
     } finally {
       setIsTesting(false);
@@ -302,7 +424,7 @@ export function GeminiKeySetupPanel({
       setFeedback({
         type: 'error',
         code: 'EMPTY_API_KEY',
-        message: 'Vui lòng nhập Gemini API key cá nhân trước khi bấm "LƯU AN TOÀN".',
+        message: 'Vui lòng nhập Gemini API key cá nhân trước khi bấm "LƯU API KEY".',
       });
       return;
     }
@@ -310,9 +432,11 @@ export function GeminiKeySetupPanel({
     setIsSaving(true);
     setFeedback(null);
     try {
+      const modelToUse = hasExplicitModelSelection ? selectedModel.trim() || undefined : undefined;
       const saveResult = await fetchAuthenticatedJson<{
         ok?: boolean;
         connected?: boolean;
+        keyAuthenticated?: boolean;
         status?: 'connected' | 'not_connected' | 'needs_reconnect';
         maskedHint?: string;
         lastVerifiedAtMs?: number | null;
@@ -320,14 +444,20 @@ export function GeminiKeySetupPanel({
         usingDedicatedVaultSecret?: boolean;
         encryptionKeyVersion?: 'v1-env' | 'v1-fallback' | null;
         isProduction?: boolean;
+        configuredModel?: string;
+        availableModels?: AccessibleGeminiModelOption[];
         code?: string;
         message?: string;
         error?: string;
       }>('/api/teacher/gemini-key/save', {
         method: 'POST',
-        body: { apiKeyEncoded: encodeKeyForTransport(trimmed) },
+        body: { apiKeyEncoded: encodeKeyForTransport(trimmed), model: modelToUse },
         timeoutMs: 30_000,
       });
+
+      if (Array.isArray(saveResult.data?.availableModels) && saveResult.data.availableModels.length > 0) {
+        setAvailableModels(saveResult.data.availableModels);
+      }
 
       if (!saveResult.ok || !saveResult.data?.ok) {
         const errMsg =
@@ -336,10 +466,17 @@ export function GeminiKeySetupPanel({
         setFeedback({
           type: 'error',
           code: saveResult.code || `HTTP_${saveResult.status}`,
+          keyAuthenticated: Boolean(saveResult.data?.keyAuthenticated),
           message: errMsg,
         });
         onToast?.(errMsg, 'error');
         return;
+      }
+
+      const savedModel = saveResult.data.configuredModel || modelToUse || '';
+      if (savedModel) {
+        setSelectedModel(savedModel);
+        setStoredPreferredGeminiModel(auth.currentUser?.uid, savedModel);
       }
 
       // Xóa ngay khóa gốc khỏi state giao diện để không lưu dấu vết trên trình duyệt
@@ -350,7 +487,11 @@ export function GeminiKeySetupPanel({
       // Đọc lại trạng thái THẬT từ backend sau khi lưu để xác nhận đã ghi an toàn vào kho bảo mật
       const verifiedStatus = await fetchTeacherGeminiKeyStatus();
       const finalStatus: TeacherGeminiKeyStatus = verifiedStatus.connected
-        ? { ...verifiedStatus, liveVerifiedInSession: true }
+        ? {
+            ...verifiedStatus,
+            configuredModel: savedModel || verifiedStatus.configuredModel,
+            liveVerifiedInSession: true,
+          }
         : verifiedStatus;
       onStatusUpdated(finalStatus);
 
@@ -372,7 +513,7 @@ export function GeminiKeySetupPanel({
       const okMsg =
         saveResult.data.message ||
         'Gemini API key cá nhân đã được xác thực và lưu an toàn. Thầy/cô có thể sử dụng các chức năng trợ lý AI.';
-      setFeedback({ type: 'success', code: 'OK', message: okMsg });
+      setFeedback({ type: 'success', code: 'OK', keyAuthenticated: true, message: okMsg });
       onToast?.(okMsg, 'success');
 
       if (mode === 'modal' && onClose) {
@@ -412,6 +553,10 @@ export function GeminiKeySetupPanel({
       setShowKey(false);
       setConfirmDisconnect(false);
       setIsReplacing(true);
+      setAvailableModels([]);
+      setHasExplicitModelSelection(false);
+      setSelectedModel(keyStatus.configuredModel || '');
+      setStoredPreferredGeminiModel(auth.currentUser?.uid, '');
 
       const refreshed = await fetchTeacherGeminiKeyStatus();
       onStatusUpdated(refreshed);
@@ -579,7 +724,7 @@ export function GeminiKeySetupPanel({
                   </code>
                   {' '}• Model đang dùng:{' '}
                   <code className="px-1.5 py-0.5 rounded bg-white border border-teal-200 font-bold text-[#0C9BA6]">
-                    {keyStatus.configuredModel || 'gemini-4-hydrogen'}
+                    {effectiveModelLabel}
                   </code>
                 </div>
                 <div className="text-slate-700">
@@ -631,7 +776,7 @@ export function GeminiKeySetupPanel({
               className="px-3 py-2 rounded-xl bg-[#102744] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>THAY API KEY</span>
+              <span>THAY ĐỔI API KEY</span>
             </button>
             <button
               type="button"
@@ -707,23 +852,22 @@ export function GeminiKeySetupPanel({
 
           <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2.5">
             <a
-              href={personalApiKeyUrl}
+              href={GEMINI_API_KEY_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full py-2.5 px-4 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition-all"
             >
               <ExternalLink className="w-4 h-4 shrink-0" />
-              <span>LẤY GEMINI API KEY CỦA BẠN</span>
+              <span>LẤY GEMINI API KEY</span>
             </a>
             <div className="text-xs text-slate-700 leading-relaxed">
-              <strong>Lưu ý:</strong> Nút trên sẽ mở Google AI Studio theo{' '}
-              <strong>chính tài khoản Google của bạn</strong>
+              <strong>Lưu ý:</strong> Vui lòng sử dụng <strong>chính tài khoản Google cá nhân của bạn</strong>
               {teacherEmail ? (
                 <>
                   {' '}(<code className="font-mono font-semibold text-[#102744]">{teacherEmail}</code>)
                 </>
               ) : null}
-              . Mỗi người dùng tự tạo và dùng API key riêng, <strong>không dùng chung khóa của quản trị viên / chủ ứng dụng</strong>.
+              {' '}khi tạo khóa tại Google AI Studio. Mỗi giáo viên sử dụng API key riêng, <strong>không dùng chung khóa của quản trị viên</strong>.
             </div>
             <div className="text-xs text-slate-600 break-all">
               Đường dẫn chính thức Google AI Studio:{' '}
@@ -738,47 +882,42 @@ export function GeminiKeySetupPanel({
             </div>
           </div>
 
-          <ol className="space-y-2.5 text-xs text-slate-700 leading-relaxed">
+          <ol className="space-y-2 text-xs text-slate-700 leading-relaxed">
             <li className="flex items-start gap-2.5">
               <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                 1
               </span>
-              <span>
-                Bấm nút <strong>“LẤY GEMINI API KEY CỦA BẠN”</strong> ở trên để mở trang{' '}
-                <strong>Google AI Studio</strong> (<code className="text-[#0C9BA6]">aistudio.google.com/apikey</code>).
-              </span>
+              <span>Đăng nhập Google AI Studio.</span>
             </li>
             <li className="flex items-start gap-2.5">
               <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                 2
               </span>
-              <span>
-                Chọn/đăng nhập đúng <strong>tài khoản Google cá nhân của chính bạn</strong>
-                {teacherEmail ? (
-                  <>
-                    {' '}(<code className="bg-slate-100 px-1 rounded font-semibold">{teacherEmail}</code>)
-                  </>
-                ) : null}
-                . Nếu trình duyệt đang đăng nhập sẵn tài khoản Google của người khác, hãy chuyển sang tài khoản của bạn trước khi tạo khóa.
-              </span>
+              <span>Chọn tạo API key.</span>
             </li>
             <li className="flex items-start gap-2.5">
               <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                 3
               </span>
-              <span>
-                Chọn nút <strong>“Create API key”</strong> (Tạo khóa API) trong dự án Google Cloud cá nhân của bạn theo hướng dẫn trên màn hình.
-              </span>
+              <span>Sao chép khóa vừa tạo.</span>
             </li>
             <li className="flex items-start gap-2.5">
               <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                 4
               </span>
-              <span>
-                Bấm <strong>“Copy”</strong> để sao chép chuỗi API key cá nhân của bạn (thường bắt đầu bằng{' '}
-                <code className="bg-slate-100 px-1 rounded">AIza...</code>), quay lại màn hình này dán vào ô nhập bên phải, bấm{' '}
-                <strong>“KIỂM TRA KẾT NỐI”</strong> rồi bấm <strong>“LƯU AN TOÀN”</strong>.
+              <span>Dán vào GVCN 360 AI PRO.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                5
               </span>
+              <span>Kiểm tra kết nối.</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <span className="w-5 h-5 rounded-full bg-[#102744] text-white font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                6
+              </span>
+              <span>Lưu kết nối sau khi xác thực thành công.</span>
             </li>
           </ol>
 
@@ -788,10 +927,10 @@ export function GeminiKeySetupPanel({
               <span>Cam kết bảo mật khóa cá nhân</span>
             </div>
             <p>
-              • Khóa được gửi qua kết nối xác thực riêng của bạn, mã hóa <strong>AES-256-GCM</strong> trên máy chủ theo đúng UID giáo viên.
+              • Khóa được gửi qua kết nối HTTPS xác thực riêng của bạn, mã hóa <strong>AES-256-GCM</strong> trên máy chủ theo đúng UID giáo viên.
             </p>
             <p>
-              • Tuyệt đối không lưu trong <code>localStorage</code>/trình duyệt và không bao giờ hiển thị lại khóa gốc sau khi đã lưu.
+              • Tuyệt đối không lưu API key trong <code>localStorage</code>/<code>sessionStorage</code> và không bao giờ hiển thị lại khóa gốc sau khi đã lưu.
             </p>
             <p>
               • Giáo viên khác và 7 tài khoản Cán bộ lớp không thể xem, sử dụng hay truy cập cấu hình API key của bạn.
@@ -799,7 +938,7 @@ export function GeminiKeySetupPanel({
           </div>
         </div>
 
-        {/* Cột phải: Ô nhập API key (ẩn/hiện) + các nút điều khiển */}
+        {/* Cột phải: Ô nhập API key (ẩn/hiện) + lựa chọn model tương thích + các nút điều khiển */}
         <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex flex-col justify-between space-y-5">
           <form onSubmit={handleSaveSafe} className="space-y-4">
             <div>
@@ -810,10 +949,10 @@ export function GeminiKeySetupPanel({
                     ? 'Thay đổi Gemini API key cá nhân'
                     : 'Nhập và xác thực Gemini API key cá nhân'}
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
                 {keyStatus.connected && !isReplacing
-                  ? 'API key cá nhân của bạn đang hoạt động an toàn. Bạn có thể kiểm tra lại kết nối, thay khóa mới hoặc ngắt kết nối bất cứ lúc nào.'
-                  : 'Dán chuỗi API key bạn vừa sao chép từ Google AI Studio. Máy chủ sẽ xác thực trực tiếp trước khi mã hóa và lưu.'}
+                  ? 'API key cá nhân của bạn đang hoạt động an toàn. Bạn có thể kiểm tra lại kết nối, thay đổi API key mới hoặc ngắt kết nối bất cứ lúc nào.'
+                  : 'Vui lòng nhập Gemini API key được tạo từ Google AI Studio. Hệ thống hỗ trợ khóa xác thực mới và các định dạng khóa còn được Google chấp nhận.'}
               </p>
             </div>
 
@@ -832,7 +971,7 @@ export function GeminiKeySetupPanel({
                     type={showKey ? 'text' : 'password'}
                     value={apiKeyInput}
                     onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder="Dán Gemini API key (ví dụ: AIzaSy...)"
+                    placeholder="Dán Gemini API key của bạn tại đây..."
                     autoComplete="off"
                     spellCheck={false}
                     className="w-full pr-24 pl-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6] text-sm font-mono text-slate-900"
@@ -848,7 +987,7 @@ export function GeminiKeySetupPanel({
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Mẹo: Không chia sẻ API key với người khác. Sau khi bấm <strong>“LƯU AN TOÀN”</strong>, ô nhập sẽ tự xóa trắng ngay lập tức.
+                  Mẹo: Dán nguyên chuỗi API key đã sao chép từ Google AI Studio (giữ nguyên dấu chấm và ký tự gốc). Sau khi bấm <strong>“LƯU API KEY”</strong>, ô nhập sẽ tự xóa trắng ngay lập tức.
                 </p>
               </div>
             ) : (
@@ -866,13 +1005,63 @@ export function GeminiKeySetupPanel({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-600">Model Gemini đang sử dụng:</span>
                   <code className="px-2 py-0.5 rounded bg-white border border-teal-200 font-bold text-[#0C9BA6]">
-                    {keyStatus.configuredModel || 'gemini-4-hydrogen'}
+                    {effectiveModelLabel}
                   </code>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-slate-600">Cập nhật gần nhất:</span>
                   <span className="font-medium text-slate-800">{formatTimestampVi(keyStatus.updatedAtMs)}</span>
                 </div>
+              </div>
+            )}
+
+            {/* Chọn mô hình Gemini tương thích (hiển thị khi có danh sách model hoặc khi model hiện tại không khả dụng) */}
+            {(availableModels.length > 0 || feedback?.code === 'MODEL_NOT_FOUND' || keyStatus.connected) && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="teacher-gemini-model-select"
+                    className="text-xs font-bold text-slate-700"
+                  >
+                    Mô hình Gemini sử dụng
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isLoadingModels || isTesting || isSaving || (!apiKeyInput.trim() && !keyStatus.connected)}
+                    onClick={handleFetchAvailableModels}
+                    className="text-[11px] font-bold text-[#0C9BA6] hover:text-teal-800 disabled:opacity-50 flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isLoadingModels ? 'animate-spin' : ''}`} />
+                    <span>{isLoadingModels ? 'Đang đọc danh sách...' : 'Đọc model khả dụng từ Google'}</span>
+                  </button>
+                </div>
+
+                {availableModels.length > 0 ? (
+                  <select
+                    id="teacher-gemini-model-select"
+                    value={selectedModel || effectiveModelLabel}
+                    onChange={(e) => handleModelSelectionChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
+                  >
+                    {!availableModels.some((m) => m.id === (selectedModel || effectiveModelLabel)) && (
+                      <option value={selectedModel || effectiveModelLabel}>
+                        {selectedModel || effectiveModelLabel} (Mặc định hệ thống)
+                      </option>
+                    )}
+                    {availableModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id} — {m.tier === 'pro' ? 'Nhóm Pro (có thể tính phí cao hơn)' : m.recommended ? 'Tiêu chuẩn (Khuyên dùng)' : 'Tiêu chuẩn'}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-[11px] text-slate-600">
+                    Mô hình mặc định hiện tại: <code className="font-bold text-[#102744]">{effectiveModelLabel}</code>. Bấm “Đọc model khả dụng từ Google” nếu muốn chọn mô hình tương thích khác.
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500">
+                  Hệ thống không tự ý chuyển sang mô hình trả phí cao hơn khi chưa có sự lựa chọn của bạn.
+                </p>
               </div>
             )}
 
@@ -897,11 +1086,18 @@ export function GeminiKeySetupPanel({
                   />
                 )}
                 <div className="space-y-1">
-                  {feedback.type === 'error' && feedback.code && (
-                    <div className="inline-block px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-mono font-bold">
-                      Mã lỗi: {feedback.code}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {feedback.type === 'error' && feedback.code && (
+                      <span className="inline-block px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-mono font-bold">
+                        Mã lỗi: {feedback.code}
+                      </span>
+                    )}
+                    {feedback.type === 'error' && feedback.code === 'MODEL_NOT_FOUND' && feedback.keyAuthenticated && (
+                      <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold">
+                        API key đã xác thực với Google
+                      </span>
+                    )}
+                  </div>
                   <div>{feedback.message}</div>
                 </div>
               </div>
@@ -926,7 +1122,7 @@ export function GeminiKeySetupPanel({
                   className="px-4 py-2.5 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-2 shadow-sm disabled:opacity-50 transition-all"
                 >
                   {isSaving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                  <span>{isSaving ? 'Đang mã hóa & lưu...' : 'LƯU AN TOÀN'}</span>
+                  <span>{isSaving ? 'Đang xác thực & lưu...' : 'LƯU API KEY'}</span>
                 </button>
               )}
 
@@ -937,7 +1133,7 @@ export function GeminiKeySetupPanel({
                   className="px-4 py-2.5 rounded-xl bg-[#102744] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-2 transition-all"
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>THAY API KEY</span>
+                  <span>THAY ĐỔI API KEY</span>
                 </button>
               )}
 
@@ -952,7 +1148,7 @@ export function GeminiKeySetupPanel({
                   }}
                   className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-600 text-xs font-bold"
                 >
-                  Hủy thay khóa
+                  Hủy thay đổi
                 </button>
               )}
 

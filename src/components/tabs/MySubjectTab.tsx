@@ -31,7 +31,8 @@ import type {
   StudentRecord,
   SubjectScoreRecord,
 } from '../../types/gvcn';
-import { getAuthBearerHeaders } from '../../firebase';
+import { auth, fetchAuthenticatedJson } from '../../firebase';
+import { getStoredPreferredGeminiModel } from '../GeminiKeySetupPanel';
 
 export type SubjectSubTab =
   | 'overview'
@@ -329,20 +330,29 @@ Hãy đề xuất:
 1. Cách phân nhóm bài tập phụ đạo (cơ bản / củng cố / nâng cao) theo đúng kỹ năng còn hổng.
 2. 3 dạng câu hỏi kiểm tra nhanh đầu giờ (5 phút) phù hợp thực tế lớp.`;
 
-      const headers = await getAuthBearerHeaders();
-      const res = await fetch('/api/gemini/subject-analyze', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ prompt }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (data.code === 'GEMINI_KEY_NOT_CONNECTED' || data.code === 'GEMINI_KEY_RECONNECT_REQUIRED') {
+      const preferredModel = getStoredPreferredGeminiModel(auth.currentUser?.uid);
+      const result = await fetchAuthenticatedJson<{ text?: string; error?: string; code?: string }>(
+        '/api/gemini/subject-analyze',
+        {
+          method: 'POST',
+          body: preferredModel ? { prompt, model: preferredModel } : { prompt },
+          timeoutMs: 54_000,
+        }
+      );
+      if (!result.ok || !result.data) {
+        if (
+          result.code === 'GEMINI_KEY_NOT_CONNECTED' ||
+          result.code === 'GEMINI_KEY_RECONNECT_REQUIRED' ||
+          result.code === 'API_KEY_INVALID' ||
+          result.code === 'UNAUTHENTICATED' ||
+          result.code === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+          result.code === 'MODEL_NOT_FOUND'
+        ) {
           onOpenGeminiKeySetup?.();
         }
-        throw new Error(data.error || 'Không gọi được dịch vụ Gemini AI trên máy chủ.');
+        throw new Error(result.error || 'Không gọi được dịch vụ Gemini AI trên máy chủ.');
       }
-      setSubjectAiResult(data.text || '');
+      setSubjectAiResult(result.data.text || '');
       onShowToast(`AI đã hoàn tất gợi ý giảng dạy môn ${classConfig.subject}!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Lỗi kết nối Gemini AI.';

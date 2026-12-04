@@ -38,19 +38,93 @@ const firebaseConfig = loadFirebaseAppletConfig();
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const DEPRECATED_GEMINI_MODEL_PREFIXES = ['gemini-1.5', 'gemini-2.0', 'gemini-pro', 'gemini-1.0'];
 const VALID_GEMINI_MODEL_ID_REGEX = /^[a-z0-9][a-z0-9._-]{2,80}$/i;
+const GEMINI_DEVELOPER_API_BASE_URL = 'https://generativelanguage.googleapis.com';
+
+export interface AccessibleGeminiModel {
+  id: string;
+  displayName: string;
+  supportsGenerateContent: boolean;
+  tier: 'standard' | 'pro';
+  recommended: boolean;
+}
+
+const NON_TEXT_MODEL_KEYWORDS = [
+  'embedding',
+  'imagen',
+  'veo',
+  'lyria',
+  'tts',
+  'transcribe',
+  'live',
+  'aqa',
+  'audio',
+  'image',
+  'genie',
+  'decision',
+  'robotics',
+  'computer-use',
+  'deep-research',
+  'omni',
+];
+
+const PRO_TIER_MODEL_KEYWORDS = [
+  '-pro',
+  '-neon',
+  '-carbon',
+  '-argon',
+  '-ultra',
+];
+
+const RECOMMENDED_STANDARD_MODEL_ORDER = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3-flash-preview',
+];
+
+export function isDeprecatedGeminiModelId(modelId: string): boolean {
+  const lower = String(modelId || '').trim().toLowerCase().replace(/^models\//, '');
+  if (!lower) return true;
+  return DEPRECATED_GEMINI_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+export function normalizeModelId(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^models\//i, '');
+  if (!cleaned) return '';
+  if (!VALID_GEMINI_MODEL_ID_REGEX.test(cleaned)) return '';
+  if (isDeprecatedGeminiModelId(cleaned)) return '';
+  return cleaned;
+}
 
 export function resolveConfiguredGeminiModel(): string {
-  const configured = (process.env.GEMINI_MODEL || '').trim().replace(/^['"]|['"]$/g, '');
-  if (!configured) return DEFAULT_GEMINI_MODEL;
-  // Loại bỏ chuỗi có khoảng trắng hoặc tên hiển thị UI của AI Studio (ví dụ: "Gemini 4 Neon")
-  if (!VALID_GEMINI_MODEL_ID_REGEX.test(configured)) {
-    return DEFAULT_GEMINI_MODEL;
+  const configured = normalizeModelId(process.env.GEMINI_MODEL || '');
+  return configured || DEFAULT_GEMINI_MODEL;
+}
+
+export function resolveEffectiveGeminiModel(requestedModel?: unknown): string {
+  const requested = normalizeModelId(requestedModel);
+  if (requested) return requested;
+  return resolveConfiguredGeminiModel();
+}
+
+export function classifyGeminiModelTier(modelId: string): 'standard' | 'pro' {
+  const lower = modelId.toLowerCase();
+  if (PRO_TIER_MODEL_KEYWORDS.some((kw) => lower.includes(kw))) {
+    return 'pro';
   }
-  const lower = configured.toLowerCase();
-  if (DEPRECATED_GEMINI_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
-    return DEFAULT_GEMINI_MODEL;
-  }
-  return configured;
+  return 'standard';
+}
+
+export function isSuitableEducationalTextModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  if (!lower.startsWith('gemini-')) return false;
+  if (isDeprecatedGeminiModelId(lower)) return false;
+  if (NON_TEXT_MODEL_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  return true;
 }
 
 export const GEMINI_MODEL = resolveConfiguredGeminiModel();
@@ -115,8 +189,11 @@ export class VaultStorageError extends Error {
 export function sanitizeForLog(input: unknown): string {
   const text = input instanceof Error ? input.message : String(input ?? 'Unknown error');
   return text
-    .replace(/AIza[0-9A-Za-z_-]{15,}/g, '[REDACTED_API_KEY]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/AIza[0-9A-Za-z._~+=/%-]{10,}/g, '[REDACTED_API_KEY]')
+    .replace(/AQ\.[0-9A-Za-z._~+=/%-]{8,}/g, '[REDACTED_API_KEY]')
+    .replace(/(x-goog-api-key['":\s=]+)[^\s'",;)}\]]+/gi, '$1[REDACTED_API_KEY]')
+    .replace(/([?&]key=)[^\s&'",;)}\]]+/gi, '$1[REDACTED_API_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED_TOKEN]')
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[REDACTED_JWT]')
     .slice(0, 300);
 }
@@ -170,7 +247,7 @@ function getMasterKeyForVersion(
       throw new VaultStorageError(
         'Biến môi trường API_KEY_ENCRYPTION_SECRET hiện chưa được cấu hình hoặc đã bị thay đổi trên máy chủ. Vui lòng kiểm tra cấu hình Secrets/Environment Variables.',
         503,
-        'PRODUCTION_ENCRYPTION_SECRET_REQUIRED'
+        'CONFIGURATION_ERROR'
       );
     }
     return crypto.createHash('sha256').update(secret, 'utf8').digest();
@@ -179,7 +256,7 @@ function getMasterKeyForVersion(
     throw new VaultStorageError(
       'Môi trường vận hành chính thức (production/Vercel) không cho phép dùng khóa mã hóa dự phòng v1-fallback. Vui lòng thiết lập biến môi trường API_KEY_ENCRYPTION_SECRET.',
       503,
-      'PRODUCTION_ENCRYPTION_SECRET_REQUIRED'
+      'CONFIGURATION_ERROR'
     );
   }
   return getFallbackMasterKeyMaterial();
@@ -199,10 +276,16 @@ function buildVaultAad(uid: string): Buffer {
   return Buffer.from(`gvcn360-vault:${uid}:${VAULT_PROVIDER}`, 'utf8');
 }
 
+/**
+ * Chỉ kiểm tra đầu vào cơ bản (không rỗng, không chứa ký tự điều khiển / khoảng trắng bên trong).
+ * TUYỆT ĐỐI KHÔNG từ chối API key chỉ dựa vào tiền tố (AQ., AIza hoặc định dạng tương lai) hay độ dài cố định.
+ * Giữ nguyên toàn bộ nội dung khóa (dấu chấm, chữ hoa/thường, tiền tố), chỉ loại bỏ khoảng trắng thừa ở 2 đầu.
+ * Hàm này KHÔNG phải là bằng chứng xác thực thành công — khóa bắt buộc phải được xác thực thực tế với Google Gemini API.
+ */
 export function validatePersonalGeminiApiKeyFormat(rawKey: unknown): {
   valid: boolean;
   cleaned: string;
-  code?: 'EMPTY_API_KEY' | 'UNSUPPORTED_KEY_TYPE' | 'INVALID_API_KEY';
+  code?: 'EMPTY_API_KEY' | 'API_KEY_INVALID';
   error?: string;
 } {
   if (typeof rawKey !== 'string') {
@@ -222,45 +305,12 @@ export function validatePersonalGeminiApiKeyFormat(rawKey: unknown): {
       error: 'Gemini API key không được để trống.',
     };
   }
-  if (/[\s\r\n\t]/.test(cleaned) || !/^[\x21-\x7E]+$/.test(cleaned)) {
+  if (cleaned.length > 2048 || /[\s\r\n\t]/.test(cleaned) || !/^[\x21-\x7E]+$/.test(cleaned)) {
     return {
       valid: false,
       cleaned: '',
-      code: 'INVALID_API_KEY',
-      error: 'Gemini API key không được chứa khoảng trắng hoặc ký tự đặc biệt ngoài bảng ASCII.',
-    };
-  }
-
-  // Phát hiện rõ các loại khóa không phải Gemini API key của Google AI Studio (OpenAI, Vercel, OAuth, GitHub, Vertex...)
-  const lower = cleaned.toLowerCase();
-  if (
-    lower.startsWith('sk-') ||
-    lower.startsWith('vck_') ||
-    lower.startsWith('ya29.') ||
-    lower.startsWith('ghp_') ||
-    lower.startsWith('github_pat_') ||
-    lower.startsWith('xox') ||
-    lower.startsWith('bearer') ||
-    lower.startsWith('eyj') ||
-    cleaned.startsWith('{') ||
-    !cleaned.startsWith('AIza')
-  ) {
-    return {
-      valid: false,
-      cleaned: '',
-      code: 'UNSUPPORTED_KEY_TYPE',
-      error:
-        'Loại khóa này không phải Gemini API key từ Google AI Studio (khóa Gemini hợp lệ luôn bắt đầu bằng "AIza..."). Vui lòng bấm "LẤY GEMINI API KEY" tại Google AI Studio và dán đúng khóa.',
-    };
-  }
-
-  if (cleaned.length < 30 || cleaned.length > 100 || !/^AIza[0-9A-Za-z_-]{26,96}$/.test(cleaned)) {
-    return {
-      valid: false,
-      cleaned: '',
-      code: 'INVALID_API_KEY',
-      error:
-        'Định dạng Gemini API key không hợp lệ (khóa Google AI Studio bắt đầu bằng "AIza" và gồm các ký tự chữ, số, "-", "_"). Vui lòng kiểm tra lại.',
+      code: 'API_KEY_INVALID',
+      error: 'Gemini API key không được chứa khoảng trắng bên trong hoặc ký tự điều khiển không hợp lệ.',
     };
   }
   return { valid: true, cleaned };
@@ -291,7 +341,7 @@ export function encryptPersonalApiKey(
     throw new VaultStorageError(
       formatCheck.error || 'Gemini API key không hợp lệ.',
       400,
-      formatCheck.code || 'INVALID_API_KEY'
+      formatCheck.code || 'API_KEY_INVALID'
     );
   }
 
@@ -300,7 +350,7 @@ export function encryptPersonalApiKey(
     throw new VaultStorageError(
       'Môi trường vận hành chính thức (production/Vercel) bắt buộc cấu hình biến bí mật API_KEY_ENCRYPTION_SECRET (tối thiểu 16 ký tự, khuyến nghị ≥ 32 ký tự) trước khi lưu API key cá nhân.',
       503,
-      'PRODUCTION_ENCRYPTION_SECRET_REQUIRED'
+      'CONFIGURATION_ERROR'
     );
   }
 
@@ -413,7 +463,9 @@ export interface GeminiRetryBudgetOptions {
 export function createGeminiClientWithPersonalKey(personalApiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: personalApiKey,
+    vertexai: false,
     httpOptions: {
+      baseUrl: GEMINI_DEVELOPER_API_BASE_URL,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -522,7 +574,12 @@ export function extractUpstreamErrorStatus(error: unknown): number | null {
       }
     }
   }
-  const msg = error instanceof Error ? error.message : String(error || '');
+  const msg =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown })?.message === 'string'
+        ? String((error as { message: string }).message)
+        : String(error || '');
   const jsonCodeMatch = msg.match(/"code"\s*:\s*(\d{3})/);
   if (jsonCodeMatch) return Number(jsonCodeMatch[1]);
   const statusMatch = msg.match(/\bstatus(?:\s*code)?\s*[:=]\s*(\d{3})\b/i);
@@ -578,7 +635,13 @@ export function isTimeoutOrAbortError(error: unknown): boolean {
   if (status === 408 || status === 504) {
     return true;
   }
-  const lower = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  const lower = (
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown })?.message === 'string'
+        ? String((error as { message: string }).message)
+        : String(error || '')
+  ).toLowerCase();
   return (
     lower.includes('deadline_exceeded') ||
     lower.includes('etimedout') ||
@@ -597,7 +660,12 @@ export function isRetryableGeminiError(error: unknown): boolean {
   }
 
   const status = extractUpstreamErrorStatus(error);
-  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown })?.message === 'string'
+        ? String((error as { message: string }).message)
+        : String(error || '');
   const lower = rawMessage.toLowerCase();
 
   // Never retry auth, permission, invalid key, model not found, bad request, or quota exhaustion
@@ -609,6 +677,9 @@ export function isRetryableGeminiError(error: unknown): boolean {
     status === 429 ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('access_token_type_unsupported') ||
+    lower.includes('access token type unsupported') ||
     lower.includes('permission_denied') ||
     lower.includes('resource_exhausted') ||
     lower.includes('not_found') ||
@@ -1002,7 +1073,12 @@ interface ExtractedGeminiErrorDetails {
 
 function extractGeminiErrorDetails(error: unknown): ExtractedGeminiErrorDetails {
   const httpStatus = extractUpstreamErrorStatus(error);
-  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof (error as { message?: unknown })?.message === 'string'
+        ? String((error as { message: string }).message)
+        : String(error || '');
   let rpcStatus = '';
   let parsedMessage = rawMessage;
   const reasons: string[] = [];
@@ -1022,11 +1098,13 @@ function extractGeminiErrorDetails(error: unknown): ExtractedGeminiErrorDetails 
   if (typeof error === 'object' && error !== null) {
     const obj = error as {
       status?: unknown;
+      message?: unknown;
       details?: unknown;
       error?: { status?: unknown; message?: unknown; details?: unknown };
     };
     if (typeof obj.error?.status === 'string') rpcStatus = obj.error.status.toUpperCase();
     if (typeof obj.error?.message === 'string') parsedMessage = obj.error.message;
+    else if (typeof obj.message === 'string' && obj.message.trim()) parsedMessage = obj.message.trim();
     collectDetails(obj.details);
     collectDetails(obj.error?.details);
   }
@@ -1084,12 +1162,15 @@ export function isThinkingConfigRejectedError(error: unknown): boolean {
 
 export function classifyGeminiApiError(
   error: unknown,
-  context: 'verify' | 'generate' = 'generate'
+  context: 'verify' | 'generate' = 'generate',
+  activeModel?: string
 ): {
   status: number;
   code: string;
   message: string;
 } {
+  const modelLabel = activeModel || resolveConfiguredGeminiModel();
+
   if (error instanceof GeminiRequestTimeoutError) {
     return {
       status: 504,
@@ -1110,7 +1191,7 @@ export function classifyGeminiApiError(
   if (error instanceof GeminiResponseParseError || error instanceof SyntaxError) {
     return {
       status: 502,
-      code: 'GEMINI_UPSTREAM_ERROR',
+      code: 'BACKEND_ERROR',
       message:
         'Google Gemini trả về định dạng chưa chuẩn ở lượt gọi này. Vui lòng bấm tạo lại sau vài giây.',
     };
@@ -1121,44 +1202,57 @@ export function classifyGeminiApiError(
   const lower = details.message.toLowerCase();
   const reasonSet = new Set(details.reasons);
 
-  // 1. Lỗi khóa không đúng loại (OAuth / Vertex / credentials không tương thích Gemini Developer API)
+  // 1. Lỗi phương thức xác thực / loại mã truy cập không tương thích endpoint (ACCESS_TOKEN_TYPE_UNSUPPORTED)
   if (
     reasonSet.has('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
     reasonSet.has('CREDENTIALS_MISSING') ||
+    lower.includes('access_token_type_unsupported') ||
     lower.includes('access token type unsupported') ||
-    lower.includes('vertex ai') ||
-    lower.includes('oauth2')
+    lower.includes('oauth2') ||
+    lower.includes('vertex ai')
   ) {
     return {
       status: 400,
-      code: 'UNSUPPORTED_KEY_TYPE',
+      code: 'ACCESS_TOKEN_TYPE_UNSUPPORTED',
       message:
-        'Loại khóa này không tương thích với Google Gemini API (Google AI Studio). Vui lòng dùng API key tạo trực tiếp tại https://aistudio.google.com/apikey.',
+        'Google từ chối phương thức xác thực hoặc loại khóa cho endpoint hiện tại (ACCESS_TOKEN_TYPE_UNSUPPORTED). Vui lòng kiểm tra lại đúng Gemini API key tạo tại Google AI Studio (https://aistudio.google.com/apikey) và cấu hình gọi Gemini Developer API (generativelanguage.googleapis.com qua header x-goog-api-key).',
     };
   }
 
-  // 2. Lỗi API key sai, hết hạn hoặc đã bị thu hồi (Google Gemini thường trả HTTP 400 với API_KEY_INVALID!)
+  // 2. Lỗi API key không hợp lệ / hết hạn / bị thu hồi (API_KEY_INVALID)
   if (
-    upstreamStatus === 401 ||
     reasonSet.has('API_KEY_INVALID') ||
     reasonSet.has('API_KEY_EXPIRED') ||
-    details.rpcStatus === 'UNAUTHENTICATED' ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('invalid api key') ||
     lower.includes('api_key_expired') ||
-    lower.includes('api key expired') ||
-    lower.includes('unauthenticated')
+    lower.includes('api key expired')
   ) {
     return {
       status: 400,
-      code: 'INVALID_API_KEY',
+      code: 'API_KEY_INVALID',
       message:
-        'Gemini API key không hợp lệ, đã hết hạn hoặc bị thu hồi trên Google AI Studio. Vui lòng kiểm tra lại hoặc tạo khóa mới.',
+        'Gemini API key không hợp lệ, đã hết hạn hoặc bị thu hồi trên Google AI Studio (API_KEY_INVALID). Vui lòng kiểm tra lại chính xác chuỗi khóa đã sao chép hoặc tạo khóa mới tại Google AI Studio.',
     };
   }
 
-  // 3. Lỗi mô hình không khả dụng với API key / dự án hiện tại (HTTP 404 hoặc 400 model not supported)
+  // 3. Lỗi không thể xác thực với Google (UNAUTHENTICATED / HTTP 401)
+  if (
+    upstreamStatus === 401 ||
+    details.rpcStatus === 'UNAUTHENTICATED' ||
+    lower.includes('unauthenticated')
+  ) {
+    return {
+      status: 401,
+      code: 'UNAUTHENTICATED',
+      message:
+        'Không thể xác thực yêu cầu với Google Gemini API (UNAUTHENTICATED / HTTP 401). Vui lòng kiểm tra lại Gemini API key cá nhân hoặc tạo khóa mới tại Google AI Studio.',
+    };
+  }
+
+  // 4. Lỗi mô hình không tồn tại / không khả dụng / không hỗ trợ generateContent (MODEL_NOT_FOUND)
+  // TUYỆT ĐỐI KHÔNG kết luận API key không hợp lệ chỉ vì model không tồn tại!
   if (
     upstreamStatus === 404 ||
     details.rpcStatus === 'NOT_FOUND' ||
@@ -1174,12 +1268,12 @@ export function classifyGeminiApiError(
   ) {
     return {
       status: 404,
-      code: 'GEMINI_MODEL_UNAVAILABLE',
-      message: `Mô hình Gemini (${resolveConfiguredGeminiModel()}) hiện chưa khả dụng cho API key hoặc dự án Google AI Studio này. Vui lòng kiểm tra cấu hình mô hình hoặc tạo khóa mới từ dự án có hỗ trợ Gemini API.`,
+      code: 'MODEL_NOT_FOUND',
+      message: `Mô hình Gemini "${modelLabel}" hiện không tồn tại, không khả dụng hoặc không hỗ trợ sinh văn bản với API key này (MODEL_NOT_FOUND). API key của bạn vẫn có thể hợp lệ — vui lòng chọn một mô hình tương thích khác.`,
     };
   }
 
-  // 4. Lỗi phân quyền / hạn chế referrer, IP, dịch vụ chưa bật hoặc vùng địa lý chưa hỗ trợ (HTTP 403 / FAILED_PRECONDITION)
+  // 5. Lỗi phân quyền / hạn chế referrer, IP, dịch vụ chưa bật hoặc vùng địa lý chưa hỗ trợ (PERMISSION_DENIED)
   if (
     upstreamStatus === 403 ||
     details.rpcStatus === 'PERMISSION_DENIED' ||
@@ -1198,13 +1292,13 @@ export function classifyGeminiApiError(
   ) {
     return {
       status: 403,
-      code: 'GEMINI_PERMISSION_DENIED',
+      code: 'PERMISSION_DENIED',
       message:
-        'Gemini API key không có quyền gọi mô hình Gemini API (có thể do bị giới hạn HTTP referrer/IP, dịch vụ Generative Language API chưa bật, hoặc khu vực chưa hỗ trợ).',
+        'API key hoặc dự án Google Cloud chưa có quyền phù hợp để gọi Gemini API (PERMISSION_DENIED — có thể do giới hạn HTTP referrer/IP, Generative Language API chưa bật, hoặc vùng địa lý chưa hỗ trợ).',
     };
   }
 
-  // 5. Lỗi vượt hạn mức / quota (HTTP 429)
+  // 6. Lỗi vượt hạn mức sử dụng / giới hạn yêu cầu (RESOURCE_EXHAUSTED / HTTP 429)
   if (
     upstreamStatus === 429 ||
     details.rpcStatus === 'RESOURCE_EXHAUSTED' ||
@@ -1215,13 +1309,13 @@ export function classifyGeminiApiError(
   ) {
     return {
       status: 429,
-      code: 'GEMINI_RATE_LIMITED',
+      code: 'RESOURCE_EXHAUSTED',
       message:
-        'Gemini API key cá nhân của bạn đã vượt hạn mức lượt gọi tạm thời hoặc hết quota trên Google AI Studio (HTTP 429). Vui lòng thử lại sau hoặc kiểm tra hạn mức/billing.',
+        'API key cá nhân đã vượt hạn mức sử dụng hoặc giới hạn số lượt yêu cầu của Google Gemini (RESOURCE_EXHAUSTED / HTTP 429). Vui lòng chờ một lúc rồi thử lại hoặc kiểm tra hạn mức trên Google AI Studio.',
     };
   }
 
-  // 6. Lỗi bộ lọc an toàn
+  // 7. Lỗi bộ lọc an toàn
   if (
     lower.includes('safety') ||
     lower.includes('prohibited_content') ||
@@ -1236,19 +1330,19 @@ export function classifyGeminiApiError(
     };
   }
 
-  // 7. Lỗi HTTP 400 thực sự do tham số/yêu cầu không hợp lệ (KHÔNG đoán mò "ghi chú dài" khi đang kiểm tra kết nối!)
+  // 8. Lỗi HTTP 400 thực sự do tham số/yêu cầu không hợp lệ
   if (upstreamStatus === 400 || details.rpcStatus === 'INVALID_ARGUMENT' || lower.includes('invalid_argument')) {
     return {
       status: 400,
       code: 'GEMINI_INVALID_REQUEST',
       message:
         context === 'verify'
-          ? 'Yêu cầu kiểm tra kết nối gửi tới Google Gemini API không được chấp nhận (HTTP 400). Vui lòng kiểm tra loại API key, quyền truy cập mô hình hoặc cấu hình mô hình trên máy chủ.'
-          : 'Yêu cầu gửi tới Google Gemini API chưa hợp lệ (HTTP 400). Vui lòng kiểm tra lại dữ liệu đầu vào hoặc cấu hình mô hình rồi thử lại.',
+          ? 'Yêu cầu kiểm tra kết nối gửi tới Google Gemini API không được chấp nhận (HTTP 400). Vui lòng kiểm tra loại API key, quyền truy cập hoặc mô hình đang chọn.'
+          : 'Yêu cầu gửi tới Google Gemini API chưa hợp lệ (HTTP 400). Vui lòng kiểm tra lại dữ liệu đầu vào hoặc mô hình đang chọn rồi thử lại.',
     };
   }
 
-  // 8. Lỗi timeout (HTTP 408 / 504)
+  // 9. Lỗi timeout (HTTP 408 / 504)
   if (
     upstreamStatus === 408 ||
     upstreamStatus === 504 ||
@@ -1264,7 +1358,7 @@ export function classifyGeminiApiError(
     };
   }
 
-  // 9. Lỗi mất kết nối mạng tới máy chủ Google Gemini
+  // 10. Lỗi kết nối mạng tới máy chủ Google Gemini (NETWORK_ERROR)
   if (
     lower.includes('fetch failed') ||
     lower.includes('enotfound') ||
@@ -1276,13 +1370,13 @@ export function classifyGeminiApiError(
   ) {
     return {
       status: 503,
-      code: 'GEMINI_NETWORK_ERROR',
+      code: 'NETWORK_ERROR',
       message:
-        'Không thể kết nối mạng tới máy chủ Google Gemini API. Vui lòng kiểm tra kết nối Internet và thử lại sau vài giây.',
+        'Không thể kết nối mạng tới máy chủ Google Gemini API (NETWORK_ERROR). Vui lòng kiểm tra kết nối Internet và thử lại sau vài giây.',
     };
   }
 
-  // 10. Lỗi dịch vụ tạm thời không khả dụng / quá tải (HTTP 503)
+  // 11. Lỗi Google Gemini tạm thời không khả dụng (HTTP 503)
   if (
     upstreamStatus === 503 ||
     lower.includes('unavailable') ||
@@ -1291,42 +1385,254 @@ export function classifyGeminiApiError(
   ) {
     return {
       status: 503,
-      code: 'GEMINI_SERVICE_UNAVAILABLE',
+      code: 'SERVICE_UNAVAILABLE',
       message:
-        'Dịch vụ Google Gemini API tạm thời quá tải hoặc đang bảo trì (HTTP 503). Vui lòng thử lại sau ít phút.',
+        'Dịch vụ Google Gemini tạm thời không khả dụng hoặc quá tải (HTTP 503). Vui lòng thử lại sau ít phút.',
     };
   }
 
-  // 11. Lỗi máy chủ nội bộ phía Google Gemini (HTTP 500 / 502)
+  // 12. Lỗi máy chủ nội bộ / máy chủ ứng dụng (BACKEND_ERROR)
   return {
     status: upstreamStatus === 500 ? 500 : 502,
-    code: 'GEMINI_UPSTREAM_ERROR',
+    code: 'BACKEND_ERROR',
     message:
       context === 'verify'
-        ? 'Dịch vụ Google Gemini API tạm thời phản hồi lỗi máy chủ (HTTP 500) khi xác thực khóa cá nhân. Vui lòng thử lại sau ít phút.'
-        : 'Dịch vụ Google Gemini API tạm thời gặp sự cố máy chủ (HTTP 500). Các chức năng quản lý lớp vẫn hoạt động bình thường; vui lòng thử lại sau ít giây.',
+        ? 'Máy chủ gặp lỗi khi xác thực với Google Gemini API (BACKEND_ERROR). Vui lòng thử lại sau ít phút.'
+        : 'Máy chủ gặp sự cố khi xử lý yêu cầu Google Gemini API (BACKEND_ERROR). Các chức năng quản lý lớp vẫn hoạt động bình thường; vui lòng thử lại sau ít giây.',
   };
+}
+
+export async function listAccessibleGeminiModels(
+  ai: GoogleGenAI,
+  options?: { timeoutMs?: number; parentSignal?: AbortSignal }
+): Promise<{
+  allGenerateContentIds: string[];
+  compatibleModels: AccessibleGeminiModel[];
+}> {
+  const timeoutMs = Math.max(2_000, Math.min(options?.timeoutMs ?? 8_000, 15_000));
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    controller.abort(options?.parentSignal?.reason ?? new Error('CLIENT_DISCONNECTED'));
+  };
+  if (options?.parentSignal) {
+    if (options.parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      options.parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`MODELS_LIST_TIMEOUT_${timeoutMs}MS`));
+  }, timeoutMs);
+
+  try {
+    const pager = await ai.models.list({
+      config: {
+        pageSize: 100,
+        abortSignal: controller.signal,
+        httpOptions: {
+          timeout: timeoutMs,
+          retryOptions: { attempts: 1 },
+        },
+      },
+    });
+
+    const rawModels: unknown[] = [];
+    if (Array.isArray(pager?.page)) {
+      rawModels.push(...pager.page);
+    }
+    let pagesRead = 1;
+    while (
+      pagesRead < 5 &&
+      typeof pager?.hasNextPage === 'function' &&
+      pager.hasNextPage() &&
+      typeof pager?.nextPage === 'function' &&
+      !controller.signal.aborted
+    ) {
+      const nextItems = await pager.nextPage();
+      if (Array.isArray(nextItems) && nextItems.length > 0) {
+        rawModels.push(...nextItems);
+      } else {
+        break;
+      }
+      pagesRead += 1;
+    }
+
+    const allGenerateContentIds: string[] = [];
+    const compatibleMap = new Map<string, AccessibleGeminiModel>();
+
+    for (const raw of rawModels) {
+      const m = raw as {
+        name?: string;
+        displayName?: string;
+        supportedActions?: string[];
+        supportedGenerationMethods?: string[];
+      };
+      const rawName = String(m?.name || '').trim();
+      if (!rawName) continue;
+      const id = rawName.replace(/^models\//i, '');
+      const actions = Array.isArray(m.supportedActions)
+        ? m.supportedActions
+        : Array.isArray(m.supportedGenerationMethods)
+          ? m.supportedGenerationMethods
+          : [];
+      const supportsGenerateContent =
+        actions.length === 0 ||
+        actions.some((a) => String(a || '').toLowerCase() === 'generatecontent');
+
+      if (supportsGenerateContent) {
+        allGenerateContentIds.push(id);
+      }
+
+      if (supportsGenerateContent && isSuitableEducationalTextModel(id)) {
+        const tier = classifyGeminiModelTier(id);
+        const recIndex = RECOMMENDED_STANDARD_MODEL_ORDER.indexOf(id.toLowerCase());
+        compatibleMap.set(id.toLowerCase(), {
+          id,
+          displayName: String(m.displayName || id).trim(),
+          supportsGenerateContent: true,
+          tier,
+          recommended: tier === 'standard' && (recIndex !== -1 || id.toLowerCase().includes('flash') || id.toLowerCase().includes('hydrogen')),
+        });
+      }
+    }
+
+    const compatibleModels = Array.from(compatibleMap.values()).sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier === 'standard' ? -1 : 1;
+      const idxA = RECOMMENDED_STANDARD_MODEL_ORDER.indexOf(a.id.toLowerCase());
+      const idxB = RECOMMENDED_STANDARD_MODEL_ORDER.indexOf(b.id.toLowerCase());
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.id.localeCompare(b.id);
+    });
+
+    return { allGenerateContentIds, compatibleModels };
+  } catch (error) {
+    if (timedOut && !options?.parentSignal?.aborted) {
+      throw new GeminiRequestTimeoutError(GEMINI_TIMEOUT_USER_MESSAGE, {
+        elapsedMs: timeoutMs,
+        budgetMs: timeoutMs,
+      });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (options?.parentSignal) {
+      options.parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+}
+
+export interface LiveKeyVerificationResult {
+  valid: boolean;
+  keyAuthenticated?: boolean;
+  status: number;
+  code: string;
+  message: string;
+  model?: string;
+  availableModels?: AccessibleGeminiModel[];
 }
 
 export async function verifyPersonalGeminiApiKeyLive(
   personalApiKey: string,
-  options?: { parentSignal?: AbortSignal; onTelemetry?: (telemetry: GeminiExecutionTelemetry) => void }
-): Promise<{ valid: boolean; status: number; code: string; message: string; model?: string }> {
+  options?: {
+    model?: string;
+    parentSignal?: AbortSignal;
+    onTelemetry?: (telemetry: GeminiExecutionTelemetry) => void;
+  }
+): Promise<LiveKeyVerificationResult> {
   const formatCheck = validatePersonalGeminiApiKeyFormat(personalApiKey);
   if (!formatCheck.valid) {
     return {
       valid: false,
+      keyAuthenticated: false,
       status: 400,
-      code: formatCheck.code || 'INVALID_API_KEY',
-      message: formatCheck.error || 'Gemini API key không đúng định dạng.',
+      code: formatCheck.code || 'API_KEY_INVALID',
+      message: formatCheck.error || 'Gemini API key không hợp lệ.',
     };
   }
 
-  const activeModel = resolveConfiguredGeminiModel();
+  const explicitRequestedModel = normalizeModelId(options?.model);
+  let activeModel = explicitRequestedModel || resolveConfiguredGeminiModel();
   const ai = createGeminiClientWithPersonalKey(formatCheck.cleaned);
 
+  // Bước 1: Kiểm tra danh sách model mà API key được phép truy cập từ Google Gemini Developer API
+  let modelsListSucceeded = false;
+  let compatibleModels: AccessibleGeminiModel[] = [];
+
+  try {
+    const discovered = await listAccessibleGeminiModels(ai, {
+      timeoutMs: 8_000,
+      parentSignal: options?.parentSignal,
+    });
+    modelsListSucceeded = true;
+    compatibleModels = discovered.compatibleModels;
+
+    if (discovered.allGenerateContentIds.length > 0) {
+      const targetLower = activeModel.toLowerCase();
+      const supportsSelected = discovered.allGenerateContentIds.some(
+        (id) => id.toLowerCase() === targetLower
+      );
+      if (!supportsSelected) {
+        const recommendedStandard = compatibleModels.filter((m) => m.tier === 'standard');
+        // Nếu người dùng KHÔNG chỉ định model cụ thể và model mặc định hiện không khả dụng với khóa này,
+        // tự chọn model TIÊU CHUẨN (không bao giờ tự chuyển sang Pro/trả phí cao hơn) thực tế được API hỗ trợ.
+        if (!explicitRequestedModel && recommendedStandard.length > 0) {
+          activeModel = recommendedStandard[0].id;
+        } else {
+          // TUYỆT ĐỐI KHÔNG kết luận API key sai khi lỗi thuộc về model, và KHÔNG tự động đổi sang model trả phí cao hơn!
+          const suggestionHint =
+            recommendedStandard.length > 0
+              ? ` Các mô hình tiêu chuẩn tương thích khả dụng: ${recommendedStandard
+                  .slice(0, 4)
+                  .map((m) => m.id)
+                  .join(', ')}.`
+              : '';
+          return {
+            valid: false,
+            keyAuthenticated: true,
+            status: 404,
+            code: 'MODEL_NOT_FOUND',
+            model: activeModel,
+            availableModels: compatibleModels,
+            message: `API key đã xác thực với Google, nhưng mô hình "${activeModel}" không khả dụng hoặc không hỗ trợ sinh văn bản với khóa này (MODEL_NOT_FOUND).${suggestionHint} Vui lòng chọn một mô hình tương thích trong danh sách rồi kiểm tra lại.`,
+          };
+        }
+      }
+    }
+  } catch (listErr) {
+    const listClassified = classifyGeminiApiError(listErr, 'verify', activeModel);
+    // Nếu lỗi xác thực, loại khóa, phân quyền, vượt hạn mức, mạng hoặc dịch vụ quá tải -> dừng ngay và trả mã lỗi chính xác
+    if (
+      listClassified.code === 'API_KEY_INVALID' ||
+      listClassified.code === 'UNAUTHENTICATED' ||
+      listClassified.code === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+      listClassified.code === 'PERMISSION_DENIED' ||
+      listClassified.code === 'RESOURCE_EXHAUSTED' ||
+      listClassified.code === 'NETWORK_ERROR' ||
+      listClassified.code === 'SERVICE_UNAVAILABLE' ||
+      listClassified.code === 'GEMINI_REQUEST_TIMEOUT'
+    ) {
+      return {
+        valid: false,
+        keyAuthenticated: false,
+        status: listClassified.status,
+        code: listClassified.code,
+        model: activeModel,
+        message: listClassified.message,
+      };
+    }
+    // Với lỗi 404/400 riêng ở endpoint models.list (nếu có), tiếp tục xác thực trực tiếp qua generateContent
+  }
+
+  // Bước 2: Gọi sinh nội dung tối thiểu (tuyệt đối KHÔNG dùng dữ liệu học sinh) để xác nhận khả năng hoạt động thực tế
   const runVerificationCall = async (useThinkingConfig: boolean) => {
-    await generateContentWithRetry(
+    const resp = await generateContentWithRetry(
       ai,
       {
         model: activeModel,
@@ -1345,6 +1651,12 @@ export async function verifyPersonalGeminiApiKeyLive(
         onTelemetry: options?.onTelemetry,
       }
     );
+    const hasValidCandidate =
+      Boolean((resp.text || '').trim()) ||
+      (Array.isArray(resp.candidates) && resp.candidates.length > 0);
+    if (!hasValidCandidate) {
+      throw new GeminiResponseParseError('Google Gemini không trả về nội dung xác nhận hợp lệ.');
+    }
   };
 
   try {
@@ -1360,18 +1672,22 @@ export async function verifyPersonalGeminiApiKeyLive(
     }
     return {
       valid: true,
+      keyAuthenticated: true,
       status: 200,
       code: 'OK',
       model: activeModel,
-      message: 'Đã kiểm tra kết nối thành công',
+      availableModels: compatibleModels,
+      message: `Đã kiểm tra kết nối thành công với Google Gemini API (mô hình: ${activeModel}).`,
     };
   } catch (error) {
-    const classified = classifyGeminiApiError(error, 'verify');
+    const classified = classifyGeminiApiError(error, 'verify', activeModel);
     return {
       valid: false,
+      keyAuthenticated: classified.code === 'MODEL_NOT_FOUND' ? modelsListSucceeded : false,
       status: classified.status,
       code: classified.code,
       model: activeModel,
+      availableModels: compatibleModels,
       message: classified.message,
     };
   }
@@ -1753,7 +2069,7 @@ export async function resolveAndMigrateTeacherApiKey(
         throw new VaultStorageError(
           'Môi trường vận hành chính thức (production/Vercel) không cho phép giải mã bằng khóa dự phòng v1-fallback. Vui lòng thiết lập API_KEY_ENCRYPTION_SECRET trong Environment Variables / Secrets; bản ghi khóa cũ vẫn được giữ nguyên an toàn.',
           503,
-          'PRODUCTION_ENCRYPTION_SECRET_REQUIRED'
+          'CONFIGURATION_ERROR'
         );
       }
       const apiKey = decryptPersonalApiKey(uid, record);
@@ -1812,6 +2128,8 @@ export function buildPublicVaultStatus(
   const usingDedicatedVaultSecret = isUsingDedicatedVaultSecret();
   const isProduction = isProductionRuntime();
 
+  const configuredModel = resolveConfiguredGeminiModel();
+
   if (!record) {
     if (isProduction && !usingDedicatedVaultSecret) {
       return {
@@ -1823,7 +2141,8 @@ export function buildPublicVaultStatus(
         usingDedicatedVaultSecret,
         encryptionKeyVersion: null,
         isProduction,
-        code: 'PRODUCTION_ENCRYPTION_SECRET_REQUIRED',
+        configuredModel,
+        code: 'CONFIGURATION_ERROR',
         message:
           'Máy chủ vận hành chính thức chưa có biến môi trường API_KEY_ENCRYPTION_SECRET. Quản trị viên cần thêm biến này trên Vercel (Settings → Environment Variables) hoặc AI Studio Secrets trước khi lưu API key cá nhân.',
       };
@@ -1837,6 +2156,7 @@ export function buildPublicVaultStatus(
       usingDedicatedVaultSecret,
       encryptionKeyVersion: null,
       isProduction,
+      configuredModel,
     };
   }
 
@@ -1850,7 +2170,8 @@ export function buildPublicVaultStatus(
       usingDedicatedVaultSecret,
       encryptionKeyVersion: record.keyVersion,
       isProduction,
-      code: 'PRODUCTION_ENCRYPTION_SECRET_REQUIRED',
+      configuredModel,
+      code: 'CONFIGURATION_ERROR',
       message:
         'Môi trường vận hành chính thức (production/Vercel) không cho phép dùng khóa dự phòng v1-fallback. Vui lòng thiết lập biến môi trường API_KEY_ENCRYPTION_SECRET (khóa đã lưu của giáo viên vẫn được giữ nguyên an toàn để tự động nâng cấp).',
     };
@@ -1866,6 +2187,7 @@ export function buildPublicVaultStatus(
       usingDedicatedVaultSecret,
       encryptionKeyVersion: record.keyVersion,
       isProduction,
+      configuredModel,
       code: 'PREVIEW_READONLY_V1_FALLBACK',
       message:
         'Bản ghi trên Firestore hiện đang ở phiên bản v1-fallback (chưa mã hóa bằng API_KEY_ENCRYPTION_SECRET). Môi trường Vercel Preview giữ nguyên bản ghi gốc và không tự ghi đè Firestore.',
@@ -1899,7 +2221,7 @@ export function buildPublicVaultStatus(
       configuredModel: resolveConfiguredGeminiModel(),
       code:
         record.keyVersion === 'v1-env' && !usingDedicatedVaultSecret
-          ? 'PRODUCTION_ENCRYPTION_SECRET_REQUIRED'
+          ? 'CONFIGURATION_ERROR'
           : 'GEMINI_KEY_RECONNECT_REQUIRED',
       message:
         record.keyVersion === 'v1-env' && !usingDedicatedVaultSecret

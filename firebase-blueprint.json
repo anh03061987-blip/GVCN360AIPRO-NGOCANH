@@ -704,6 +704,154 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "studentId", "studentCode", "studentName", "semester", "purpose", "salutation", "tone", "incidentStatus", "currentDraft", "teacherEdited", "status", "versions", "createdAt", "updatedAt"]
+    },
+    "FlexibleEmulationConfig": {
+      "title": "FlexibleEmulationConfig",
+      "description": "Cấu hình phương thức thi đua (A/B/C hoặc Tích lũy điểm linh hoạt) và phiên bản quy chế điểm theo từng lớp và năm học",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "emulationMethod": { "type": "string", "enum": ["abc", "flexible_points"] },
+        "version": { "type": "number" },
+        "effectiveFromWeek": { "type": "number" },
+        "effectiveDate": { "type": "string", "maxLength": 30 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAtMs": { "type": "number" },
+        "basePoints": { "type": "number" },
+        "commonViolationPoints": { "type": "number" },
+        "speakingPoints": { "type": "number" },
+        "rankingMode": { "type": "string", "enum": ["average", "total"] },
+        "allowExceedBase": { "type": "boolean" },
+        "allowNegative": { "type": "boolean" },
+        "commonViolationRequiresApproval": { "type": "boolean" },
+        "speakingRequiresApproval": { "type": "boolean" },
+        "semester1EndWeek": { "type": "number" },
+        "commonViolations": { "type": "array", "maxItems": 60 },
+        "specialViolations": { "type": "array", "maxItems": 60 },
+        "otherBonusCatalog": { "type": "array", "maxItems": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "workspaceId", "emulationMethod", "version", "effectiveFromWeek", "effectiveDate", "updatedBy", "updatedAtMs", "basePoints", "commonViolationPoints", "speakingPoints", "rankingMode", "allowExceedBase", "allowNegative", "commonViolationRequiresApproval", "speakingRequiresApproval", "semester1EndWeek", "commonViolations", "specialViolations", "otherBonusCatalog", "createdAt", "updatedAt"]
+    },
+    "FlexibleEmulationRecord": {
+      "title": "FlexibleEmulationRecord",
+      "description": "Bản ghi từng lượt vi phạm thông thường, vi phạm đặc biệt, phát biểu và đề xuất điểm cộng khác gắn chặt studentId",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "string", "maxLength": 60 },
+        "studentId": { "type": "string", "maxLength": 60 },
+        "studentCode": { "type": "string", "maxLength": 40 },
+        "studentName": { "type": "string", "maxLength": 150 },
+        "teamId": { "type": "number" },
+        "weekId": { "type": "string", "maxLength": 40 },
+        "weekNumber": { "type": "number" },
+        "weekLabel": { "type": "string", "maxLength": 40 },
+        "eventDate": { "type": "string", "maxLength": 30 },
+        "subjectOrPeriod": { "type": "string", "maxLength": 120 },
+        "eventType": { "type": "string", "enum": ["common_violation", "special_violation", "speaking", "other_bonus"] },
+        "originalContent": { "type": "string", "maxLength": 1000 },
+        "normalizedContent": { "type": "string", "maxLength": 1000 },
+        "categoryId": { "type": "string", "maxLength": 80 },
+        "categoryName": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["normal", "special", "positive"] },
+        "quantity": { "type": "number" },
+        "configuredPoint": { "type": "number" },
+        "approvedPoint": { "type": "number" },
+        "configVersion": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "needs_confirmation", "needs_revision", "approved", "rejected", "cancelled"] },
+        "classificationNote": { "type": "string", "maxLength": 500 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "submittedBy": { "type": "string", "maxLength": 150 },
+        "submittedByUid": { "type": "string", "maxLength": 128 },
+        "submittedByRole": { "type": "string", "maxLength": 60 },
+        "submittedAtMs": { "type": "number" },
+        "approvedBy": { "type": "string", "maxLength": 200 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedAtMs": { "type": "number" },
+        "adjustmentReason": { "type": "string", "maxLength": 600 },
+        "note": { "type": "string", "maxLength": 600 },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "workspaceId", "classId", "academicYearId", "studentId", "studentCode", "studentName", "teamId", "weekId", "weekNumber", "weekLabel", "eventDate", "subjectOrPeriod", "eventType", "originalContent", "normalizedContent", "categoryId", "categoryName", "severity", "quantity", "configuredPoint", "approvedPoint", "configVersion", "status", "classificationNote", "idempotencyKey", "submittedBy", "submittedByUid", "submittedByRole", "submittedAtMs", "approvedBy", "approvedByUid", "approvedAtMs", "adjustmentReason", "note", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "FlexibleEmulationWeekSnapshot": {
+      "title": "FlexibleEmulationWeekSnapshot",
+      "description": "Bản chốt thi đua tuần tích lũy điểm linh hoạt lưu giữ phiên bản quy chế, sĩ số từng tổ và bảng điểm bất biến tại thời điểm chốt",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "weekNumber": { "type": "number" },
+        "weekLabel": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["locked", "reopened"] },
+        "configVersion": { "type": "number" },
+        "basePoints": { "type": "number" },
+        "rankingMode": { "type": "string", "enum": ["average", "total"] },
+        "allowExceedBase": { "type": "boolean" },
+        "allowNegative": { "type": "boolean" },
+        "memberRoster": { "type": "array", "maxItems": 200 },
+        "studentSummaries": { "type": "object" },
+        "teamStats": { "type": "array", "maxItems": 20 },
+        "lockedBy": { "type": "string", "maxLength": 200 },
+        "lockedAtMs": { "type": "number" },
+        "reopenReason": { "type": "string", "maxLength": 600 },
+        "reopenedBy": { "type": "string", "maxLength": 200 },
+        "reopenedAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "workspaceId", "weekNumber", "weekLabel", "status", "configVersion", "basePoints", "rankingMode", "allowExceedBase", "allowNegative", "memberRoster", "studentSummaries", "teamStats", "lockedBy", "lockedAtMs", "reopenReason", "reopenedBy", "reopenedAtMs", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "FlexibleEmulationTeamHistory": {
+      "title": "FlexibleEmulationTeamHistory",
+      "description": "Lịch sử chuyển tổ bất biến của học sinh để bảo toàn thống kê thi đua các tuần cũ",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 60 },
+        "studentCode": { "type": "string", "maxLength": 40 },
+        "studentName": { "type": "string", "maxLength": 150 },
+        "fromTeam": { "type": "number" },
+        "toTeam": { "type": "number" },
+        "effectiveWeek": { "type": "number" },
+        "effectiveDate": { "type": "string", "maxLength": 30 },
+        "changedBy": { "type": "string", "maxLength": 200 },
+        "timestampMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "workspaceId", "studentId", "studentCode", "studentName", "fromTeam", "toTeam", "effectiveWeek", "effectiveDate", "changedBy", "timestampMs", "createdAt"]
+    },
+    "FlexibleEmulationAuditLog": {
+      "title": "FlexibleEmulationAuditLog",
+      "description": "Nhật ký kiểm duyệt, điều chỉnh điểm, cập nhật cấu hình và mở khóa tuần bất biến của phân hệ thi đua linh hoạt",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["record", "config", "week", "team_transfer"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 60 },
+        "weekId": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "beforeJson": { "type": "string", "maxLength": 3000 },
+        "afterJson": { "type": "string", "maxLength": 3000 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "timestampMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "workspaceId", "action", "targetType", "targetId", "studentId", "weekId", "summary", "reason", "beforeJson", "afterJson", "actorUid", "actorEmail", "timestampMs", "createdAt"]
     }
   },
   "firestore": {
@@ -838,6 +986,26 @@
     "/users/{userId}/workspaces/{workspaceId}/parent_messages/{messageId}": {
       "schema": { "$ref": "#/entities/ParentMessage" },
       "description": "Bản nháp và bản đã duyệt tin nhắn phối hợp phụ huynh (chỉ GVCN)"
+    },
+    "/users/{userId}/workspaces/{workspaceId}/flexible_emulation_config/{configId}": {
+      "schema": { "$ref": "#/entities/FlexibleEmulationConfig" },
+      "description": "Cấu hình phương thức thi đua và phiên bản quy chế tích lũy điểm linh hoạt theo lớp/năm học"
+    },
+    "/users/{userId}/workspaces/{workspaceId}/flexible_emulation_records/{recordId}": {
+      "schema": { "$ref": "#/entities/FlexibleEmulationRecord" },
+      "description": "Bản ghi từng lượt vi phạm, phát biểu và đề xuất điểm cộng của học sinh (tổ trưởng cô lập nghiêm ngặt theo đúng tổ)"
+    },
+    "/users/{userId}/workspaces/{workspaceId}/flexible_emulation_weeks/{weekId}": {
+      "schema": { "$ref": "#/entities/FlexibleEmulationWeekSnapshot" },
+      "description": "Bản chốt tuần thi đua tích lũy điểm linh hoạt (chỉ GVCN quản lý)"
+    },
+    "/users/{userId}/workspaces/{workspaceId}/flexible_emulation_team_history/{entryId}": {
+      "schema": { "$ref": "#/entities/FlexibleEmulationTeamHistory" },
+      "description": "Lịch sử chuyển tổ bất biến của học sinh"
+    },
+    "/users/{userId}/workspaces/{workspaceId}/flexible_emulation_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/FlexibleEmulationAuditLog" },
+      "description": "Nhật ký kiểm duyệt và điều chỉnh bất biến của phân hệ thi đua linh hoạt"
     }
   }
 }
