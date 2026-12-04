@@ -667,7 +667,7 @@ export function validateOfficerReconciliationDraft(params: {
         staleOrMismatchedAccounts.push({
           analyzed,
           expectedRolesAfterSync: [],
-          reason: `Học sinh ${analyzed.matchedStudent.fullName} không còn trong 7 vị trí chính thức — cần thu hồi quyền tài khoản "${analyzed.account.nickname}" (tuyệt đối không chuyển UID cho học sinh mới).`,
+          reason: `Học sinh ${analyzed.matchedStudent.fullName} không còn trong ${VALID_CLASS_OFFICER_ROLES.length} vị trí chính thức — cần thu hồi quyền tài khoản "${analyzed.account.nickname}" (tuyệt đối không chuyển UID cho học sinh mới).`,
         });
       } else if (!areRoleListsEqual(analyzed.account.roles || [], nextRoles)) {
         staleOrMismatchedAccounts.push({
@@ -685,7 +685,7 @@ export function validateOfficerReconciliationDraft(params: {
         reason:
           nextRoles.length > 0
             ? `Tài khoản "${analyzed.account.nickname}" dùng mã cũ "${analyzed.account.studentCode}" trùng tên ${analyzed.relinkCandidateStudent.fullName} — cần GVCN bấm "Liên kết tài khoản hiện có" hoặc tạo mới.`
-            : `Tài khoản mã cũ "${analyzed.account.nickname}" không thuộc 7 vị trí chính thức — cần thu hồi.`,
+            : `Tài khoản mã cũ "${analyzed.account.nickname}" không thuộc ${VALID_CLASS_OFFICER_ROLES.length} vị trí chính thức — cần thu hồi.`,
       });
     } else {
       staleOrMismatchedAccounts.push({

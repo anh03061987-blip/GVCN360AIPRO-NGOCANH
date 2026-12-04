@@ -190,8 +190,9 @@ export async function fetchAuthenticatedJson<T>(
   ): Promise<Response> => {
     let headers: Record<string, string>;
     let bodyToSend = serializedBody;
+    let effectiveMethod: 'GET' | 'POST' | 'DELETE' = method;
 
-    if (optionsOverride.tokenInBodyOnly && method === 'POST') {
+    if (optionsOverride.tokenInBodyOnly) {
       const currentUser = auth.currentUser;
       if (!currentUser) {
         throw new AuthSessionError(
@@ -200,6 +201,13 @@ export async function fetchAuthenticatedJson<T>(
         );
       }
       const idToken = await currentUser.getIdToken(forceRefresh);
+      if (!idToken) {
+        throw new AuthSessionError(
+          'SESSION_EXPIRED',
+          'Không thể lấy mã xác thực phiên đăng nhập (Firebase ID Token). Vui lòng đăng nhập lại.'
+        );
+      }
+      effectiveMethod = 'POST';
       headers = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -208,7 +216,11 @@ export async function fetchAuthenticatedJson<T>(
         options.body && typeof options.body === 'object' && !Array.isArray(options.body)
           ? (options.body as Record<string, unknown>)
           : {};
-      bodyToSend = JSON.stringify({ ...baseObj, __firebaseIdToken: idToken });
+      bodyToSend = JSON.stringify({
+        ...baseObj,
+        __firebaseIdToken: idToken,
+        ...(method !== 'POST' ? { __httpMethod: method } : {}),
+      });
     } else {
       headers = await getAuthBearerHeaders(forceRefresh, {
         omitAuthorizationHeader: optionsOverride.omitAuthorizationHeader,
@@ -223,7 +235,7 @@ export async function fetchAuthenticatedJson<T>(
     }, timeoutMs);
     try {
       return await fetch(url, {
-        method,
+        method: effectiveMethod,
         headers,
         body: bodyToSend,
         credentials: 'same-origin',
@@ -243,25 +255,30 @@ export async function fetchAuthenticatedJson<T>(
   };
 
   let resp: Response;
-  let usedOmitAuth = shouldAvoidStandardAuthorizationHeader();
-  let usedTokenInBodyOnly = false;
+  const preferBodyToken = shouldAvoidStandardAuthorizationHeader();
+  let usedOmitAuth = preferBodyToken;
+  let usedTokenInBodyOnly = preferBodyToken;
   try {
-    resp = await executeOnce(false, { omitAuthorizationHeader: usedOmitAuth });
+    resp = await executeOnce(false, {
+      omitAuthorizationHeader: usedOmitAuth,
+      tokenInBodyOnly: usedTokenInBodyOnly,
+    });
     // Nếu reverse proxy (Cloud Run / IAP / WAF) chặn header Authorization: Bearer bằng HTTP 403 không phải JSON,
     // thử lại ngay 1 lần chỉ với X-Firebase-Auth
     if (
       resp.status === 403 &&
       !usedOmitAuth &&
+      !usedTokenInBodyOnly &&
       !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
     ) {
       usedOmitAuth = true;
       resp = await executeOnce(false, { omitAuthorizationHeader: true });
     }
-    // Nếu proxy vẫn chặn cả header tùy chỉnh trên POST bằng HTTP 403 không phải JSON,
-    // thử lại 1 lần chỉ với Content-Type: application/json và gửi token trong JSON body
+    // Nếu proxy vẫn chặn cả header tùy chỉnh bằng HTTP 403 không phải JSON (kể cả GET/POST/DELETE),
+    // thử lại 1 lần qua POST chỉ với Content-Type: application/json và gửi token trong JSON body
     if (
       resp.status === 403 &&
-      method === 'POST' &&
+      !usedTokenInBodyOnly &&
       !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
     ) {
       usedTokenInBodyOnly = true;
@@ -621,23 +638,19 @@ async function probeEmailPasswordDirect(): Promise<OfficerAuthHealthStatus> {
 
 export async function checkOfficerAuthHealth(): Promise<OfficerAuthHealthStatus> {
   try {
-    const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/officer/auth-health', {
-      method: 'GET',
-      headers,
-    });
-    if (isJsonResponse(resp)) {
-      const data = (await resp.json().catch(() => ({}))) as Partial<OfficerAuthHealthStatus>;
-      if (typeof data.emailPasswordEnabled === 'boolean') {
-        return {
-          emailPasswordEnabled: data.emailPasswordEnabled,
-          rawStatus: data.rawStatus || (resp.ok ? 'ENABLED' : `HTTP_${resp.status}`),
-          projectId: data.projectId || firebaseConfig.projectId,
-          consoleProvidersUrl:
-            data.consoleProvidersUrl ||
-            `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
-        };
-      }
+    const result = await fetchAuthenticatedJson<Partial<OfficerAuthHealthStatus>>(
+      '/api/officer/auth-health',
+      { method: 'GET', timeoutMs: 12_000 }
+    );
+    if (result.data && typeof result.data.emailPasswordEnabled === 'boolean') {
+      return {
+        emailPasswordEnabled: result.data.emailPasswordEnabled,
+        rawStatus: result.data.rawStatus || (result.ok ? 'ENABLED' : `HTTP_${result.status}`),
+        projectId: result.data.projectId || firebaseConfig.projectId,
+        consoleProvidersUrl:
+          result.data.consoleProvidersUrl ||
+          `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
+      };
     }
   } catch {
     // Fallback below when static hosting does not expose /api/officer/auth-health
@@ -666,44 +679,44 @@ export async function provisionOfficerAuthCredential(
   let shouldFallbackToRest = false;
 
   try {
-    const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/officer/provision', {
+    const result = await fetchAuthenticatedJson<{
+      ok?: boolean;
+      officerUid?: string;
+      authEmail?: string;
+      nickname?: string;
+      nicknameId?: string;
+      error?: string;
+    }>('/api/officer/provision', {
       method: 'POST',
-      headers,
-      body: JSON.stringify({
+      body: {
         nickname: normalized,
         password,
         mode: options?.mode || 'create',
         credentialVersion: version,
-      }),
+      },
+      timeoutMs: 20_000,
     });
 
-    if (isJsonResponse(resp)) {
-      const data = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        officerUid?: string;
-        authEmail?: string;
-        nickname?: string;
-        nicknameId?: string;
-        error?: string;
-      };
-
-      if (!resp.ok || !data.ok || !data.officerUid || !data.authEmail) {
-        throw new Error(data.error || `Không thể tạo tài khoản cán bộ lớp (HTTP ${resp.status}).`);
-      }
-
+    if (result.ok && result.data?.ok && result.data.officerUid && result.data.authEmail) {
       return {
-        officerUid: data.officerUid,
-        authEmail: data.authEmail,
-        nickname: data.nickname || normalized,
-        nicknameId: data.nicknameId || nicknameId,
+        officerUid: result.data.officerUid,
+        authEmail: result.data.authEmail,
+        nickname: result.data.nickname || normalized,
+        nicknameId: result.data.nicknameId || nicknameId,
       };
     }
 
-    if (resp.status === 404 || resp.status === 405 || resp.status === 502 || resp.status === 503) {
+    if (
+      result.code === 'API_BACKEND_NOT_DEPLOYED' ||
+      result.code === 'NETWORK_ERROR' ||
+      result.status === 404 ||
+      result.status === 405 ||
+      result.status === 502 ||
+      result.status === 503
+    ) {
       shouldFallbackToRest = true;
     } else {
-      throw new Error(`Không thể tạo tài khoản cán bộ lớp (HTTP ${resp.status}).`);
+      throw new Error(result.error || `Không thể tạo tài khoản cán bộ lớp (HTTP ${result.status}).`);
     }
   } catch (err) {
     if (err instanceof TypeError) {
@@ -831,7 +844,7 @@ export async function signInOfficerWithNickname(nicknameRaw: string, password: s
     const dirSnap = await getDocFromServer(doc(db, 'officer_directory', nicknameId));
     if (!dirSnap.exists()) {
       throw new Error(
-        `Tài khoản cán bộ lớp "${normalized}" chưa được tạo trên hệ thống. Vui lòng nhờ GVCN đăng nhập Google vào mục "Hệ thống → Phân quyền 8 vị trí → Quản lý tài khoản Cán bộ lớp" để cấp tài khoản chính thức.`
+        `Tài khoản cán bộ lớp "${normalized}" chưa được tạo trên hệ thống. Vui lòng nhờ GVCN đăng nhập Google vào mục "Hệ thống → Phân quyền 9 vị trí → Quản lý tài khoản Cán bộ lớp" để cấp tài khoản chính thức.`
       );
     }
 
@@ -927,26 +940,32 @@ export async function verifyOfficerActivationOnBackend(payload: {
   securityLockVerifiedByGvcn?: boolean;
 }): Promise<BackendActivationVerifyResponse> {
   try {
-    const headers = await getAuthBearerHeaders();
-    const resp = await fetch('/api/officer/verify-activation', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
-    if (isJsonResponse(resp)) {
-      const data = (await resp.json().catch(() => ({}))) as BackendActivationVerifyResponse;
-      if (typeof data.eligible === 'boolean') {
-        return {
-          ...data,
-          verifiedByBackend: true,
-        };
+    const result = await fetchAuthenticatedJson<BackendActivationVerifyResponse>(
+      '/api/officer/verify-activation',
+      {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 15_000,
       }
+    );
+    if (result.data && typeof result.data.eligible === 'boolean') {
+      return {
+        ...result.data,
+        verifiedByBackend: true,
+      };
     }
-    if (resp.status !== 404 && resp.status !== 405 && resp.status !== 502 && resp.status !== 503) {
+    if (
+      result.code !== 'API_BACKEND_NOT_DEPLOYED' &&
+      result.code !== 'NETWORK_ERROR' &&
+      result.status !== 404 &&
+      result.status !== 405 &&
+      result.status !== 502 &&
+      result.status !== 503
+    ) {
       return {
         ok: false,
         eligible: false,
-        blockingReason: `Backend từ chối xác minh kích hoạt (HTTP ${resp.status}).`,
+        blockingReason: result.error || `Backend từ chối xác minh kích hoạt (HTTP ${result.status}).`,
         verifiedByBackend: true,
       };
     }

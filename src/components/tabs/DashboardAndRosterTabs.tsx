@@ -831,7 +831,7 @@ export function StudentsTab({
             onClick={onNavigateToRoles}
             className="text-xs font-bold text-[#0C9BA6] hover:underline flex items-center gap-1"
           >
-            <span>Quản lý tài khoản tại Phân quyền 8 vị trí</span>
+            <span>Quản lý tài khoản tại Phân quyền 9 vị trí</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         )}
@@ -1304,7 +1304,7 @@ export function StudentsTab({
 
               {/* Separation of Class Role vs Login Account Notice */}
               <div className="p-2.5 rounded-xl bg-teal-50/70 border border-teal-200 text-[11px] text-teal-950">
-                <strong>Lưu ý bảo mật:</strong> Cập nhật chức vụ trong lớp tại đây giúp hiển thị chuẩn xác trên danh sách lớp và bảng tổng hợp. Tài khoản đăng nhập Cán bộ lớp (tạo, khóa hoặc thu hồi quyền đăng nhập) vẫn do GVCN kích hoạt riêng tại mục <strong>Phân quyền 8 vị trí</strong>.
+                <strong>Lưu ý bảo mật:</strong> Cập nhật chức vụ trong lớp tại đây giúp hiển thị chuẩn xác trên danh sách lớp và bảng tổng hợp. Tài khoản đăng nhập Cán bộ lớp (tạo, khóa hoặc thu hồi quyền đăng nhập) vẫn do GVCN kích hoạt riêng tại mục <strong>Phân quyền 9 vị trí</strong>.
               </div>
 
               {/* Per-Student Role Change History */}
@@ -1741,7 +1741,7 @@ export function RolesTab({
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-[#102744]">Phân quyền 8 Vị trí Vận hành Lớp học</h2>
+          <h2 className="text-xl font-bold text-[#102744]">Phân quyền 9 Vị trí Vận hành Lớp học</h2>
           <p className="text-sm text-slate-500">
             Tách bạch rõ <strong>Chức vụ chính thức</strong> (<code>role_assignments</code>), <strong>Trạng thái tài khoản Firebase Auth</strong> và <strong>Trạng thái quyền trong lớp</strong>. Mọi thay đổi đều yêu cầu GVCN rà soát &amp; xác nhận.
           </p>
@@ -1758,13 +1758,13 @@ export function RolesTab({
         )}
       </div>
 
-      {/* 8-Position Class Officers Summary Table */}
+      {/* 9-Position Class Officers Summary Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="px-5 py-4 bg-gradient-to-r from-[#102744] to-[#0C9BA6] text-white flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-bold text-sm sm:text-base flex items-center gap-2">
               <Users className="w-4 h-4 text-teal-200" />
-              <span>Bảng Tổng hợp Ban Cán sự Lớp {classConfig?.className || ''} (8 Vị trí)</span>
+              <span>Bảng Tổng hợp Ban Cán sự Lớp {classConfig?.className || ''} (9 Vị trí)</span>
             </h3>
             <p className="text-xs text-teal-100 mt-0.5">
               Mỗi chức vụ chỉ có tối đa 1 học sinh chính thức (kiêm nhiệm tối đa 2 chức vụ trên cùng 1 hồ sơ &amp; 1 tài khoản). Dữ liệu Excel chỉ là đề xuất — bảng phân công chính thức do GVCN chốt.
@@ -1783,15 +1783,15 @@ export function RolesTab({
             )}
             {unassignedPositionCount === 0 &&
               duplicatePositionCount === 0 &&
-              governance.confirmedPositionsCount === 7 && (
+              governance.confirmedPositionsCount === governance.totalPositions && (
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-400/20 border border-emerald-200/40 text-emerald-100 font-bold">
-                  Đã chốt chuẩn 7/7 vị trí cán bộ
+                  Đã chốt chuẩn {governance.confirmedPositionsCount}/{governance.totalPositions} vị trí cán bộ
                 </span>
               )}
           </div>
         </div>
 
-        {/* 7-Counter Governance Summary Strip */}
+        {/* Governance Summary Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 p-3.5 bg-slate-50 border-b border-slate-200 text-xs">
           <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
             <div className="text-[10px] font-bold uppercase text-slate-500">Tổng vị trí CB</div>
@@ -1800,7 +1800,7 @@ export function RolesTab({
           <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">
             <div className="text-[10px] font-bold uppercase text-slate-500">Đã xác nhận</div>
             <div className="text-base font-extrabold text-teal-700">
-              {governance.confirmedPositionsCount}/7
+              {governance.confirmedPositionsCount}/{governance.totalPositions}
             </div>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 px-3 py-2">

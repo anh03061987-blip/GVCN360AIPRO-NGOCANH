@@ -58,6 +58,7 @@ const OFFICER_ROLES = ROLES.filter((r) => r.id !== 'gvcn') as Array<
 
 const ROLE_NICK_SUFFIX: Record<OfficerRoleId, string> = {
   lop_truong: 'lt',
+  lop_pho_lao_dong: 'pld',
   to_truong_1: 'tt1',
   to_truong_2: 'tt2',
   to_truong_3: 'tt3',
@@ -495,7 +496,7 @@ export function OfficerManagementSection({
                 className="px-3 py-1.5 rounded-lg bg-white text-[#102744] hover:bg-teal-50 text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#0C9BA6]" />
-                <span>Rà soát &amp; Kích hoạt 7 vị trí</span>
+                <span>Rà soát &amp; Kích hoạt {governance.totalPositions} vị trí</span>
               </button>
             )}
           </div>
@@ -1526,7 +1527,7 @@ export function OfficerManagementSection({
             <div className="space-y-2 pt-2 border-t border-slate-100">
               <div className="text-xs font-bold text-[#102744] flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#0C9BA6]" />
-                <span>Lịch sử phân công chính thức 7 vị trí ({roleAssignmentHistory.length})</span>
+                <span>Lịch sử phân công chính thức {governance.totalPositions} vị trí ({roleAssignmentHistory.length})</span>
               </div>
               <div className="max-h-48 overflow-y-auto space-y-1.5">
                 {roleAssignmentHistory.slice(0, 15).map((item) => (

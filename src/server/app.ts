@@ -768,7 +768,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
   // ============================================================================
   // AUTH VERIFICATION & PERSONAL GEMINI API KEY VAULT ENDPOINTS (Teacher Only)
   // ============================================================================
-  app.get('/api/auth/verify', async (req: AuthenticatedRequest, res) => {
+  const handleAuthVerify = async (req: AuthenticatedRequest, res: Response) => {
     const verified = await authenticateTeacherToken(req, res);
     if (!verified) return;
 
@@ -796,27 +796,31 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       adminConfigured: verified.adminConfigured,
       configuredModel: resolveConfiguredGeminiModel(),
     });
-  });
+  };
+  app.get('/api/auth/verify', handleAuthVerify);
+  app.post('/api/auth/verify', handleAuthVerify);
 
-  app.get(
-    '/api/teacher/classes/:classId/access',
-    requireApprovedTeacher,
-    async (req: AuthenticatedRequest, res) => {
-      const classId = String(req.params.classId || '');
-      const ownerUid = typeof req.query.ownerUid === 'string' ? req.query.ownerUid : undefined;
-      const check = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
-      if (!check.ok) {
-        res.status(check.status).json({ ok: false, code: check.code, error: check.error });
-        return;
-      }
-      res.json({ ok: true, uid: req.authUser!.uid, classId });
+  const handleTeacherClassAccess = async (req: AuthenticatedRequest, res: Response) => {
+    const classId = String(req.params.classId || '');
+    const bodyOwnerUid =
+      req.body && typeof req.body === 'object' && typeof (req.body as { ownerUid?: unknown }).ownerUid === 'string'
+        ? String((req.body as { ownerUid?: string }).ownerUid)
+        : undefined;
+    const ownerUid = typeof req.query.ownerUid === 'string' ? req.query.ownerUid : bodyOwnerUid;
+    const check = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
+    if (!check.ok) {
+      res.status(check.status).json({ ok: false, code: check.code, error: check.error });
+      return;
     }
-  );
+    res.json({ ok: true, uid: req.authUser!.uid, classId });
+  };
+  app.get('/api/teacher/classes/:classId/access', requireApprovedTeacher, handleTeacherClassAccess);
+  app.post('/api/teacher/classes/:classId/access', requireApprovedTeacher, handleTeacherClassAccess);
 
   // ============================================================================
   // ADMIN TEACHER GOVERNANCE ENDPOINTS (Server-verified UID / admins/{uid} ONLY)
   // ============================================================================
-  app.get('/api/admin/teachers', requireAdmin, async (req: AuthenticatedRequest, res) => {
+  const handleAdminListTeachers = async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authUser = req.authUser!;
       const baseUrl = getFirestoreDocumentsBaseUrl();
@@ -939,7 +943,9 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         error: 'Lỗi máy chủ khi tải dữ liệu Trung tâm Quản trị Giáo viên.',
       });
     }
-  });
+  };
+  app.get('/api/admin/teachers', requireAdmin, handleAdminListTeachers);
+  app.post('/api/admin/teachers', requireAdmin, handleAdminListTeachers);
 
   app.post(
     '/api/admin/teachers/:targetUid/status',
@@ -1137,48 +1143,46 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     }
   );
 
-  app.get(
-    '/api/teacher/gemini-key/status',
-    requireApprovedTeacher,
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const authUser = req.authUser!;
-        let vaultDoc = await getTeacherVaultDocRest(authUser.uid, authUser.token);
-        if (
-          vaultDoc &&
-          vaultDoc.keyVersion === 'v1-fallback' &&
-          isUsingDedicatedVaultSecret() &&
-          !isVercelPreviewRuntime()
-        ) {
-          try {
-            const migrated = await resolveAndMigrateTeacherApiKey(
-              authUser.uid,
-              authUser.token,
-              vaultDoc
-            );
-            vaultDoc = migrated.record;
-          } catch {
-            // Không tự ý xóa bản ghi cũ; để buildPublicVaultStatus báo trạng thái chính xác
-          }
+  const handleTeacherGeminiKeyStatus = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const authUser = req.authUser!;
+      let vaultDoc = await getTeacherVaultDocRest(authUser.uid, authUser.token);
+      if (
+        vaultDoc &&
+        vaultDoc.keyVersion === 'v1-fallback' &&
+        isUsingDedicatedVaultSecret() &&
+        !isVercelPreviewRuntime()
+      ) {
+        try {
+          const migrated = await resolveAndMigrateTeacherApiKey(
+            authUser.uid,
+            authUser.token,
+            vaultDoc
+          );
+          vaultDoc = migrated.record;
+        } catch {
+          // Không tự ý xóa bản ghi cũ; để buildPublicVaultStatus báo trạng thái chính xác
         }
-        res.json(buildPublicVaultStatus(vaultDoc, authUser.uid));
-      } catch (error) {
-        if (error instanceof VaultStorageError) {
-          console.error('Gemini key status storage error:', error.code);
-          res.status(error.httpStatus).json({
-            error: error.message,
-            code: error.code,
-          });
-          return;
-        }
-        console.error('Gemini key status error:', sanitizeForLog(error));
-        res.status(500).json({
-          error: 'Không thể kiểm tra trạng thái kết nối Gemini API key cá nhân.',
-          code: 'BACKEND_ERROR',
-        });
       }
+      res.json(buildPublicVaultStatus(vaultDoc, authUser.uid));
+    } catch (error) {
+      if (error instanceof VaultStorageError) {
+        console.error('Gemini key status storage error:', error.code);
+        res.status(error.httpStatus).json({
+          error: error.message,
+          code: error.code,
+        });
+        return;
+      }
+      console.error('Gemini key status error:', sanitizeForLog(error));
+      res.status(500).json({
+        error: 'Không thể kiểm tra trạng thái kết nối Gemini API key cá nhân.',
+        code: 'BACKEND_ERROR',
+      });
     }
-  );
+  };
+  app.get('/api/teacher/gemini-key/status', requireApprovedTeacher, handleTeacherGeminiKeyStatus);
+  app.post('/api/teacher/gemini-key/status', requireApprovedTeacher, handleTeacherGeminiKeyStatus);
 
   app.post(
     '/api/teacher/gemini-key/models',
@@ -1502,51 +1506,61 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     }
   );
 
-  app.delete(
-    '/api/teacher/gemini-key',
-    requireApprovedTeacher,
-    async (req: AuthenticatedRequest, res) => {
-      try {
-        const authUser = req.authUser!;
-        await deleteTeacherVaultDocRest(authUser.uid, authUser.token);
-        await syncTeacherKeyMetadataBestEffort(authUser.uid, authUser.token, {
-          connected: false,
-          status: 'not_connected',
-          maskedHint: '',
-          lastVerifiedAtMs: null,
-          updatedAtMs: Date.now(),
-        });
-        res.json({
-          ok: true,
-          connected: false,
-          status: 'not_connected',
-          maskedHint: '',
-          lastVerifiedAtMs: null,
-          updatedAtMs: null,
-          usingDedicatedVaultSecret: isUsingDedicatedVaultSecret(),
-          encryptionKeyVersion: null,
-          isProduction: isProductionRuntime(),
-          message: 'Đã ngắt kết nối và xóa Gemini API key cá nhân khỏi kho bảo mật.',
-        });
-      } catch (error) {
-        if (error instanceof VaultStorageError) {
-          console.error('Gemini key delete storage error:', error.code);
-          res.status(error.httpStatus).json({
-            ok: false,
-            code: error.code,
-            error: error.message,
-          });
-          return;
-        }
-        console.error('Gemini key delete error:', sanitizeForLog(error));
-        res.status(500).json({
-          ok: false,
-          code: 'BACKEND_ERROR',
-          error: 'Lỗi máy chủ khi ngắt kết nối Gemini API key.',
-        });
-      }
+  const handleDeleteTeacherGeminiKey = async (req: AuthenticatedRequest, res: Response) => {
+    if (
+      req.method === 'POST' &&
+      String((req.body as { __httpMethod?: unknown } | undefined)?.__httpMethod || '').toUpperCase() !== 'DELETE'
+    ) {
+      res.status(405).json({
+        ok: false,
+        code: 'METHOD_NOT_ALLOWED',
+        error: 'Phương thức không hợp lệ cho thao tác ngắt kết nối Gemini API key.',
+      });
+      return;
     }
-  );
+    try {
+      const authUser = req.authUser!;
+      await deleteTeacherVaultDocRest(authUser.uid, authUser.token);
+      await syncTeacherKeyMetadataBestEffort(authUser.uid, authUser.token, {
+        connected: false,
+        status: 'not_connected',
+        maskedHint: '',
+        lastVerifiedAtMs: null,
+        updatedAtMs: Date.now(),
+      });
+      res.json({
+        ok: true,
+        connected: false,
+        status: 'not_connected',
+        maskedHint: '',
+        lastVerifiedAtMs: null,
+        updatedAtMs: null,
+        usingDedicatedVaultSecret: isUsingDedicatedVaultSecret(),
+        encryptionKeyVersion: null,
+        isProduction: isProductionRuntime(),
+        configuredModel: resolveConfiguredGeminiModel(),
+        message: 'Đã ngắt kết nối và xóa Gemini API key cá nhân khỏi kho bảo mật.',
+      });
+    } catch (error) {
+      if (error instanceof VaultStorageError) {
+        console.error('Gemini key delete storage error:', error.code);
+        res.status(error.httpStatus).json({
+          ok: false,
+          code: error.code,
+          error: error.message,
+        });
+        return;
+      }
+      console.error('Gemini key delete error:', sanitizeForLog(error));
+      res.status(500).json({
+        ok: false,
+        code: 'BACKEND_ERROR',
+        error: 'Lỗi máy chủ khi ngắt kết nối Gemini API key.',
+      });
+    }
+  };
+  app.delete('/api/teacher/gemini-key', requireApprovedTeacher, handleDeleteTeacherGeminiKey);
+  app.post('/api/teacher/gemini-key', requireApprovedTeacher, handleDeleteTeacherGeminiKey);
 
   // ============================================================================
   // CLASS OFFICER REAL AUTHENTICATION BACKEND (Zero IAM — Works on Starter & Blaze)
@@ -1646,48 +1660,46 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
   }
 
   // 1. Kiểm tra trực tiếp xem phương thức Email/Password trên Firebase Auth đã được bật chưa (chỉ GVCN)
-  app.get(
-    '/api/officer/auth-health',
-    requireApprovedTeacher,
-    async (_req: AuthenticatedRequest, res) => {
-      try {
-        const apiKey = firebaseConfig.apiKey;
-        const probeResp = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: `healthcheck_${Date.now()}@${OFFICER_AUTH_DOMAIN}`,
-              password: 'DiagnosticProbePassword99!',
-              returnSecureToken: true,
-            }),
-          }
-        );
-        const probeJson = (await probeResp.json().catch(() => ({}))) as {
-          error?: { message?: string };
-        };
-        const errMsg = String(probeJson?.error?.message || '');
-        const emailPasswordEnabled =
-          !errMsg.includes('PASSWORD_LOGIN_DISABLED') && !errMsg.includes('OPERATION_NOT_ALLOWED');
+  const handleOfficerAuthHealth = async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const apiKey = firebaseConfig.apiKey;
+      const probeResp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: `healthcheck_${Date.now()}@${OFFICER_AUTH_DOMAIN}`,
+            password: 'DiagnosticProbePassword99!',
+            returnSecureToken: true,
+          }),
+        }
+      );
+      const probeJson = (await probeResp.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      const errMsg = String(probeJson?.error?.message || '');
+      const emailPasswordEnabled =
+        !errMsg.includes('PASSWORD_LOGIN_DISABLED') && !errMsg.includes('OPERATION_NOT_ALLOWED');
 
-        res.json({
-          emailPasswordEnabled,
-          rawStatus: emailPasswordEnabled ? 'ENABLED' : errMsg || 'PASSWORD_LOGIN_DISABLED',
-          projectId: firebaseConfig.projectId,
-          consoleProvidersUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
-        });
-      } catch (error) {
-        console.error('Officer auth-health check error:', sanitizeForLog(error));
-        res.status(500).json({
-          emailPasswordEnabled: false,
-          rawStatus: 'CHECK_ERROR',
-          projectId: firebaseConfig.projectId,
-          consoleProvidersUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
-        });
-      }
+      res.json({
+        emailPasswordEnabled,
+        rawStatus: emailPasswordEnabled ? 'ENABLED' : errMsg || 'PASSWORD_LOGIN_DISABLED',
+        projectId: firebaseConfig.projectId,
+        consoleProvidersUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
+      });
+    } catch (error) {
+      console.error('Officer auth-health check error:', sanitizeForLog(error));
+      res.status(500).json({
+        emailPasswordEnabled: false,
+        rawStatus: 'CHECK_ERROR',
+        projectId: firebaseConfig.projectId,
+        consoleProvidersUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`,
+      });
     }
-  );
+  };
+  app.get('/api/officer/auth-health', requireApprovedTeacher, handleOfficerAuthHealth);
+  app.post('/api/officer/auth-health', requireApprovedTeacher, handleOfficerAuthHealth);
 
   // 2. Tạo tài khoản Firebase Auth thật cho Cán bộ lớp thông qua backend được bảo vệ
   app.post(
@@ -1848,7 +1860,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       if (!dirDoc.exists) {
         res.status(404).json({
           code: 'ACCOUNT_NOT_FOUND',
-          error: `Tài khoản cán bộ lớp "${normalized}" chưa được tạo trên hệ thống. Vui lòng nhờ GVCN đăng nhập Google vào mục "Hệ thống → Phân quyền 8 vị trí → Quản lý tài khoản Cán bộ lớp" để cấp tài khoản chính thức.`,
+          error: `Tài khoản cán bộ lớp "${normalized}" chưa được tạo trên hệ thống. Vui lòng nhờ GVCN đăng nhập Google vào mục "Hệ thống → Phân quyền 9 vị trí → Quản lý tài khoản Cán bộ lớp" để cấp tài khoản chính thức.`,
         });
         return;
       }

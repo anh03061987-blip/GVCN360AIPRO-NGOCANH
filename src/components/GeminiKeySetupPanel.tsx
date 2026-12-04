@@ -750,7 +750,7 @@ export function GeminiKeySetupPanel({
                 )}
                 <p className="text-xs text-slate-700 leading-relaxed">
                   {keyStatus.message ||
-                    'Bạn vẫn sử dụng bình thường mọi chức năng quản lý lớp (hồ sơ học sinh, điểm danh, thi đua, bảng điểm vnEdu, sổ quỹ, phân quyền 8 vị trí). Chỉ cần kết nối Gemini API key cá nhân khi muốn dùng trợ lý AI.'}
+                    'Bạn vẫn sử dụng bình thường mọi chức năng quản lý lớp (hồ sơ học sinh, điểm danh, thi đua, bảng điểm vnEdu, sổ quỹ, phân quyền 9 vị trí). Chỉ cần kết nối Gemini API key cá nhân khi muốn dùng trợ lý AI.'}
                 </p>
               </div>
             )}
@@ -933,7 +933,7 @@ export function GeminiKeySetupPanel({
               • Tuyệt đối không lưu API key trong <code>localStorage</code>/<code>sessionStorage</code> và không bao giờ hiển thị lại khóa gốc sau khi đã lưu.
             </p>
             <p>
-              • Giáo viên khác và 7 tài khoản Cán bộ lớp không thể xem, sử dụng hay truy cập cấu hình API key của bạn.
+              • Giáo viên khác và 8 tài khoản Cán bộ lớp không thể xem, sử dụng hay truy cập cấu hình API key của bạn.
             </p>
           </div>
         </div>

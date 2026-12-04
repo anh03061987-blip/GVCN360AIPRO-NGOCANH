@@ -109,7 +109,7 @@ export function AuthGate({ authError }: AuthGateProps) {
           <div className="lg:col-span-6 space-y-6">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#102744]/5 border border-[#102744]/15 text-[#102744] text-xs font-bold">
               <ShieldCheck className="w-4 h-4 text-[#0C9BA6]" />
-              <span>Hệ thống Quản trị Lớp học Đa giáo viên & Phân quyền 8 Vị trí</span>
+              <span>Hệ thống Quản trị Lớp học Đa giáo viên & Phân quyền 9 Vị trí</span>
             </div>
 
             <div className="space-y-3">

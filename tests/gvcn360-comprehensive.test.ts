@@ -893,7 +893,7 @@ async function main() {
           i % 2 === 0 ? 'Nữ' : 'Nam',
           '15/08/2009',
           String(((i - 1) % 4) + 1),
-          i === 1 ? 'Lớp trưởng' : '',
+          i === 1 ? 'Lớp trưởng' : i === 2 ? 'Phó lao động' : '',
         ]);
       }
       const detected = detectStudentHeaderAndMapping(matrix);
@@ -906,6 +906,7 @@ async function main() {
       assert.equal(analysis.items[45].stt, '46');
       assert.equal(analysis.items[0].moetCode, 'MOET12D60001');
       assert.equal(analysis.items[0].proposedRoles[0], 'lop_truong');
+      assert.equal(analysis.items[1].proposedRoles[0], 'lop_pho_lao_dong');
     });
 
     // TEST 11
@@ -1006,7 +1007,7 @@ async function main() {
     });
 
     // TEST 15
-    await runTest('TEST 15', 'Kiểm tra đồng bộ Phân quyền 8 vị trí (analyzeOfficerPositionsAndAccounts)', () => {
+    await runTest('TEST 15', 'Kiểm tra đồng bộ Phân quyền 9 vị trí gồm Phó lao động (analyzeOfficerPositionsAndAccounts)', () => {
       const sampleRoster: StudentRecord[] = [
         {
           id: 'HS001',
@@ -1022,9 +1023,20 @@ async function main() {
         {
           id: 'HS002',
           code: 'HS002',
-          fullName: 'HS Tổ trưởng 1',
+          fullName: 'HS Phó lao động',
           gender: 'Nam',
           dob: '02/01/2009',
+          team: 1,
+          role: 'lop_pho_lao_dong',
+          roles: ['lop_pho_lao_dong'],
+          meritPoints: 100,
+        },
+        {
+          id: 'HS003',
+          code: 'HS003',
+          fullName: 'HS Tổ trưởng 1',
+          gender: 'Nam',
+          dob: '03/01/2009',
           team: 1,
           role: 'to_truong_1',
           roles: ['to_truong_1'],
@@ -1037,8 +1049,14 @@ async function main() {
         roleAssignments: [],
         officerLoginStatusMap: {},
       });
-      assert.equal(gov.totalPositions, 7);
+      assert.equal(gov.totalPositions, 8);
       assert.equal(gov.duplicatePositionsCount, 0);
+      const laborPos = gov.positions.find((p) => p.roleId === 'lop_pho_lao_dong');
+      assert.ok(laborPos, 'Phó lao động position must exist');
+      assert.equal(laborPos.label, 'Phó lao động');
+      assert.equal(laborPos.candidates.length, 1);
+      const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+      assert.ok(rules.includes("'lop_pho_lao_dong'"), 'firestore.rules must allow lop_pho_lao_dong');
     });
 
     // TEST 16
@@ -1154,6 +1172,56 @@ async function main() {
         panelSrc.includes('Dán Gemini API key của bạn tại đây...'),
         'UI must use updated placeholder'
       );
+    });
+
+    // TEST 22
+    await runTest('TEST 22', 'Vượt proxy HTTP 403 trên Cloud Run: POST mirror với __firebaseIdToken trong body hoạt động chuẩn cho status/verify/admin/delete', async () => {
+      // Không gửi bất kỳ Authorization / X-Firebase-Auth header nào — chỉ gửi JSON body như trên Cloud Run preview
+      const postStatus = await api('POST', '/api/teacher/gemini-key/status', undefined, {
+        __firebaseIdToken: 'tok-teacher-a',
+        __httpMethod: 'GET',
+      });
+      assert.equal(postStatus.status, 200);
+      assert.equal(postStatus.json.connected, true);
+
+      const postVerify = await api('POST', '/api/auth/verify', undefined, {
+        __firebaseIdToken: 'tok-teacher-a',
+        __httpMethod: 'GET',
+      });
+      assert.equal(postVerify.status, 200);
+      assert.equal(postVerify.json.authenticated, true);
+      assert.equal(postVerify.json.approved, true);
+
+      const postAdmin = await api('POST', '/api/admin/teachers', undefined, {
+        __firebaseIdToken: 'tok-admin',
+        __httpMethod: 'GET',
+      });
+      assert.equal(postAdmin.status, 200);
+      assert.equal(postAdmin.json.ok, true);
+
+      // Bare POST tới /api/teacher/gemini-key không có __httpMethod: 'DELETE' phải trả 405
+      const badDelete = await api('POST', '/api/teacher/gemini-key', undefined, {
+        __firebaseIdToken: 'tok-teacher-b',
+      });
+      assert.equal(badDelete.status, 405);
+      assert.equal(badDelete.json.code, 'METHOD_NOT_ALLOWED');
+
+      // POST với __httpMethod: 'DELETE' hoạt động giống DELETE và xóa key của GV B
+      const okDelete = await api('POST', '/api/teacher/gemini-key', undefined, {
+        __firebaseIdToken: 'tok-teacher-b',
+        __httpMethod: 'DELETE',
+      });
+      assert.equal(okDelete.status, 200);
+      assert.equal(okDelete.json.ok, true);
+      assert.equal(okDelete.json.connected, false);
+      assert.equal(okDelete.json.status, 'not_connected');
+
+      const statusBAfterDelete = await api('POST', '/api/teacher/gemini-key/status', undefined, {
+        __firebaseIdToken: 'tok-teacher-b',
+        __httpMethod: 'GET',
+      });
+      assert.equal(statusBAfterDelete.status, 200);
+      assert.equal(statusBAfterDelete.json.connected, false);
     });
   } finally {
     globalThis.fetch = originalFetch;

@@ -119,6 +119,7 @@ export interface StudentImportAnalysis {
 
 export const VALID_CLASS_OFFICER_ROLES: OfficerRoleId[] = [
   'lop_truong',
+  'lop_pho_lao_dong',
   'to_truong_1',
   'to_truong_2',
   'to_truong_3',
@@ -148,6 +149,7 @@ export const STUDENT_COLUMN_LABELS: Record<StudentExcelColumnKey, string> = {
 export const ROLE_ID_TO_LABEL: Record<string, string> = {
   member: 'Thành viên',
   lop_truong: 'Lớp trưởng',
+  lop_pho_lao_dong: 'Phó lao động',
   to_truong_1: 'Tổ trưởng Tổ 1',
   to_truong_2: 'Tổ trưởng Tổ 2',
   to_truong_3: 'Tổ trưởng Tổ 3',
@@ -158,6 +160,7 @@ export const ROLE_ID_TO_LABEL: Record<string, string> = {
 
 export const ROLE_BADGE_CLASSES: Record<string, string> = {
   lop_truong: 'bg-[#102744]/10 text-[#102744] border border-[#102744]/25',
+  lop_pho_lao_dong: 'bg-lime-50 text-lime-800 border border-lime-200',
   to_truong_1: 'bg-teal-50 text-teal-800 border border-teal-200',
   to_truong_2: 'bg-sky-50 text-sky-800 border border-sky-200',
   to_truong_3: 'bg-cyan-50 text-cyan-800 border border-cyan-200',
@@ -888,6 +891,23 @@ function parseSingleExcelRoleSegment(
     return { roleId: 'lop_truong' };
   }
 
+  // Phó lao động (Lớp phó lao động, LP lao động, PLD, LPLD, Phó LĐ)
+  if (
+    norm === 'pld' ||
+    norm === 'lpld' ||
+    norm === 'pho lao dong' ||
+    norm === 'lop pho lao dong' ||
+    norm === 'lp lao dong' ||
+    norm === 'p lao dong' ||
+    norm === 'pho ld' ||
+    norm === 'lop pho ld' ||
+    norm === 'lp ld' ||
+    norm.includes('pho lao dong') ||
+    norm.includes('phu trach lao dong')
+  ) {
+    return { roleId: 'lop_pho_lao_dong' };
+  }
+
   // Thủ quỹ (bao gồm biến thể lỗi chính tả như "Thũ quỹ", "Thu qui", "TQ")
   if (
     norm === 'tq' ||
@@ -962,7 +982,7 @@ function parseSingleExcelRoleSegment(
   }
 
   return {
-    warning: `Chức vụ "${cleaned}" chưa thuộc danh mục chuẩn (Lớp trưởng, Tổ trưởng Tổ 1–4, Thủ quỹ, Bí thư Chi đoàn) — GVCN kiểm tra lại`,
+    warning: `Chức vụ "${cleaned}" chưa thuộc danh mục chuẩn (Lớp trưởng, Phó lao động, Tổ trưởng Tổ 1–4, Thủ quỹ, Bí thư Chi đoàn) — GVCN kiểm tra lại`,
     ambiguous: true,
   };
 }

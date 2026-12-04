@@ -523,6 +523,7 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
 
   const ROLE_SLUG_LABELS: Record<string, string> = {
     lop_truong: 'Lớp trưởng',
+    lop_pho_lao_dong: 'Phó lao động',
     to_truong_1: 'Tổ trưởng Tổ 1',
     to_truong_2: 'Tổ trưởng Tổ 2',
     to_truong_3: 'Tổ trưởng Tổ 3',

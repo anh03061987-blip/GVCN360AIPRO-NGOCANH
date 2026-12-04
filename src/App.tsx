@@ -363,6 +363,7 @@ export default function App() {
     if (sessionKind !== 'officer' || !officerMembership?.active) return null;
     const roles = officerMembership.roles || [];
     const hasMonitor = roles.includes('lop_truong');
+    const hasLaborDeputy = roles.includes('lop_pho_lao_dong');
     const hasTeamLeader = roles.some((r) => r.startsWith('to_truong_'));
     const hasTreasurer = roles.includes('thu_quy');
     const hasSecretary = roles.includes('bi_thu');
@@ -379,6 +380,11 @@ export default function App() {
       allowed.add('tickets');
     }
 
+    if (hasLaborDeputy) {
+      allowed.add('students');
+      allowed.add('emulation_standards');
+      allowed.add('tickets');
+    }
     if (hasTeamLeader) {
       allowed.add('students');
       allowed.add('attendance');
@@ -1051,9 +1057,9 @@ export default function App() {
     const wsPath = `users/${tUid}/workspaces/${wsId}`;
     const unsubs: Array<() => void> = [];
 
-    // 1. Học sinh cơ bản: Lớp trưởng xem toàn lớp; Tổ trưởng chỉ truy vấn đúng tổ được gán
+    // 1. Học sinh cơ bản: Lớp trưởng và Phó lao động xem toàn lớp; Tổ trưởng chỉ truy vấn đúng tổ được gán
     const studentsRef = collection(db, 'users', tUid, 'workspaces', wsId, 'students');
-    if (roles.includes('lop_truong')) {
+    if (roles.includes('lop_truong') || roles.includes('lop_pho_lao_dong')) {
       unsubs.push(
         onSnapshot(
           studentsRef,
@@ -1146,8 +1152,8 @@ export default function App() {
       setYouthActivities([]);
     }
 
-    // 4. Bộ tiêu chuẩn thi đua (chỉ Tổ trưởng cần tra cứu khi lập phiếu nề nếp)
-    if (roles.some((r) => r.startsWith('to_truong_'))) {
+    // 4. Bộ tiêu chuẩn thi đua (Tổ trưởng và Phó lao động cần tra cứu khi lập phiếu nề nếp/lao động)
+    if (roles.some((r) => r.startsWith('to_truong_')) || roles.includes('lop_pho_lao_dong')) {
       const stdRef = doc(db, 'users', tUid, 'workspaces', wsId, 'emulation_standards', 'rules');
       unsubs.push(
         onSnapshot(
@@ -3330,7 +3336,7 @@ export default function App() {
     revokeStaleAccountIds: string[];
   }) => {
     if (!user || sessionKind !== 'teacher' || activeRoleId !== 'gvcn' || !classWorkspaceId) {
-      throw new Error('Chỉ GVCN mới có quyền chốt phân công chính thức 7 vị trí cán bộ lớp.');
+      throw new Error(`Chỉ GVCN mới có quyền chốt phân công chính thức ${VALID_CLASS_OFFICER_ROLES.length} vị trí cán bộ lớp.`);
     }
 
     const validation = validateOfficerReconciliationDraft({
@@ -3499,21 +3505,21 @@ export default function App() {
       if (!acc) continue;
       await handleRevokeOfficerPosition(
         acc,
-        'GVCN xác nhận thu hồi tài khoản cũ không còn giữ chức vụ khi rà soát 7 vị trí'
+        `GVCN xác nhận thu hồi tài khoản cũ không còn giữ chức vụ khi rà soát ${VALID_CLASS_OFFICER_ROLES.length} vị trí`
       );
       revokedStaleCount += 1;
     }
 
     await appendPermissionAuditLog({
-      action: 'Chốt phân công chính thức 7 vị trí cán bộ',
-      nickname: '7-vi-tri',
+      action: `Chốt phân công chính thức ${VALID_CLASS_OFFICER_ROLES.length} vị trí cán bộ`,
+      nickname: `${VALID_CLASS_OFFICER_ROLES.length}-vi-tri`,
       studentCode: classConfig.className || 'class',
       studentName: `${updatedStudentsCount} hồ sơ cập nhật chức vụ`,
-      details: `GVCN xác nhận 7 vị trí duy nhất qua giao dịch Firestore (role_assignments), giữ nguyên STT/Mã MOET/Tổ/PII/điểm số. Thu hồi ${revokedStaleCount} tài khoản cũ được chọn.`,
+      details: `GVCN xác nhận ${VALID_CLASS_OFFICER_ROLES.length} vị trí duy nhất qua giao dịch Firestore (role_assignments), giữ nguyên STT/Mã MOET/Tổ/PII/điểm số. Thu hồi ${revokedStaleCount} tài khoản cũ được chọn.`,
     });
 
     showToast(
-      `Đã chốt chính thức 7/7 vị trí cán bộ lớp (${updatedStudentsCount} hồ sơ đồng bộ chức vụ, giữ nguyên 100% STT & Mã MOET)!`
+      `Đã chốt chính thức ${VALID_CLASS_OFFICER_ROLES.length}/${VALID_CLASS_OFFICER_ROLES.length} vị trí cán bộ lớp (${updatedStudentsCount} hồ sơ đồng bộ chức vụ, giữ nguyên 100% STT & Mã MOET)!`
     );
   };
 
@@ -3663,11 +3669,11 @@ export default function App() {
     verifiedSecurityLockAccountIds: string[];
   }): Promise<BatchActivationPositionResult[]> => {
     if (
-      officerGovernance.confirmedPositionsCount < 7 ||
+      officerGovernance.confirmedPositionsCount < officerGovernance.totalPositions ||
       officerGovernance.duplicatePositionsCount > 0
     ) {
       throw new Error(
-        'Chỉ được kích hoạt 7 vị trí khi đã xác nhận đủ 7/7 chức vụ chính thức và còn 0 vị trí trùng.'
+        `Chỉ được kích hoạt ${officerGovernance.totalPositions} vị trí khi đã xác nhận đủ ${officerGovernance.totalPositions}/${officerGovernance.totalPositions} chức vụ chính thức và còn 0 vị trí trùng.`
       );
     }
 
@@ -7048,7 +7054,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     { id: 'ai_analysis', label: 'Phân tích học tập AI', icon: Bot, group: 'Công cụ giáo viên' },
     { id: 'parent_comm', label: 'Trợ lý Nhận xét Sư phạm AI', icon: MessageSquareHeart, group: 'Công cụ giáo viên' },
     { id: 'reports', label: 'Báo cáo & Xuất dữ liệu', icon: FileBarChart2, group: 'Công cụ giáo viên' },
-    { id: 'roles', label: 'Phân quyền 8 vị trí', icon: ShieldCheck, group: 'Hệ thống' },
+    { id: 'roles', label: 'Phân quyền 9 vị trí', icon: ShieldCheck, group: 'Hệ thống' },
     { id: 'gemini_key', label: 'Kết nối Gemini AI cá nhân', icon: KeyRound, group: 'Hệ thống' },
     { id: 'config', label: 'Cấu hình Lớp & Năm học', icon: Settings, group: 'Hệ thống' },
   ];

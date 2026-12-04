@@ -40,6 +40,14 @@ export const ROLES: RoleDefinition[] = [
     allowedTicketTypes: ['diem_danh'],
   },
   {
+    id: 'lop_pho_lao_dong',
+    title: 'Phó lao động',
+    badgeColor: 'bg-emerald-700 text-white',
+    scope: 'Theo dõi trực nhật, vệ sinh, lao động cả lớp & lập phiếu nề nếp/lao động gửi GVCN duyệt',
+    canApprove: false,
+    allowedTicketTypes: ['ne_nep'],
+  },
+  {
     id: 'to_truong_1',
     title: 'Tổ trưởng Tổ 1',
     badgeColor: 'bg-sky-700 text-white',

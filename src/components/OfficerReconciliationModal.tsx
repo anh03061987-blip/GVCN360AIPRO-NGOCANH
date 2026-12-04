@@ -115,6 +115,7 @@ export function OfficerReconciliationModal({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [selections, setSelections] = useState<Record<OfficerRoleId, string>>({
     lop_truong: '',
+    lop_pho_lao_dong: '',
     to_truong_1: '',
     to_truong_2: '',
     to_truong_3: '',
@@ -145,6 +146,7 @@ export function OfficerReconciliationModal({
     if (!open) return;
     const initial: Record<OfficerRoleId, string> = {
       lop_truong: '',
+      lop_pho_lao_dong: '',
       to_truong_1: '',
       to_truong_2: '',
       to_truong_3: '',
@@ -191,7 +193,8 @@ export function OfficerReconciliationModal({
   );
 
   const allSevenConfirmedInDb =
-    governance.confirmedPositionsCount === 7 && governance.duplicatePositionsCount === 0;
+    governance.confirmedPositionsCount === governance.totalPositions &&
+    governance.duplicatePositionsCount === 0;
 
   if (!open) return null;
 
@@ -224,7 +227,9 @@ export function OfficerReconciliationModal({
     setErrorMsg('');
     setSuccessMsg('');
     if (!draftValidation.valid) {
-      setErrorMsg('Cần hoàn tất chọn đúng 1 học sinh hợp lệ cho cả 7 vị trí và xử lý cảnh báo lệch tổ trước khi xác nhận.');
+      setErrorMsg(
+        `Cần hoàn tất chọn đúng 1 học sinh hợp lệ cho cả ${governance.totalPositions} vị trí và xử lý cảnh báo lệch tổ trước khi xác nhận.`
+      );
       return;
     }
     setIsSavingAssignments(true);
@@ -239,14 +244,14 @@ export function OfficerReconciliationModal({
         revokeStaleAccountIds: selectedRevokeIds,
       });
       setSuccessMsg(
-        'Đã lưu thành công 7 phân công chính thức trong giao dịch Firestore, lưu lịch sử phân công cũ và đồng bộ về Hồ sơ học sinh (giữ nguyên toàn bộ STT Excel, Mã MOET và StudentId).'
+        `Đã lưu thành công ${governance.totalPositions} phân công chính thức trong giao dịch Firestore, lưu lịch sử phân công cũ và đồng bộ về Hồ sơ học sinh (giữ nguyên toàn bộ STT Excel, Mã MOET và StudentId).`
       );
       setStep(3);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Không thể lưu 7 phân công chính thức lên Firestore.'
+          : `Không thể lưu ${governance.totalPositions} phân công chính thức lên Firestore.`
       );
     } finally {
       setIsSavingAssignments(false);
@@ -310,14 +315,20 @@ export function OfficerReconciliationModal({
       const okCount = results.filter((r) => r.status === 'activated' || r.status === 'already_active').length;
       const blockedCount = results.filter((r) => r.status === 'blocked').length;
       if (blockedCount === 0) {
-        setSuccessMsg(`Hoàn tất xác minh & kích hoạt: ${okCount}/7 vị trí đang hoạt động hợp lệ.`);
+        setSuccessMsg(
+          `Hoàn tất xác minh & kích hoạt: ${okCount}/${governance.totalPositions} vị trí đang hoạt động hợp lệ.`
+        );
       } else {
         setSuccessMsg(
-          `Đã kiểm tra từng tài khoản: ${okCount}/7 vị trí hợp lệ/đã kích hoạt, ${blockedCount} vị trí chưa đủ điều kiện (xem chi tiết từng dòng bên dưới).`
+          `Đã kiểm tra từng tài khoản: ${okCount}/${governance.totalPositions} vị trí hợp lệ/đã kích hoạt, ${blockedCount} vị trí chưa đủ điều kiện (xem chi tiết từng dòng bên dưới).`
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi kích hoạt hàng loạt 7 vị trí.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : `Lỗi khi kích hoạt hàng loạt ${governance.totalPositions} vị trí.`
+      );
     } finally {
       setIsRunningBatchActivate(false);
     }
@@ -331,7 +342,7 @@ export function OfficerReconciliationModal({
           <div>
             <div className="flex items-center gap-2 text-base sm:text-lg font-extrabold">
               <ShieldCheck className="w-5 h-5 text-teal-200 shrink-0" />
-              <span>RÀ SOÁT &amp; ĐỒNG BỘ 7 VỊ TRÍ CÁN BỘ LỚP — LỚP {classConfig.className}</span>
+              <span>RÀ SOÁT &amp; ĐỒNG BỘ {governance.totalPositions} VỊ TRÍ CÁN BỘ LỚP — LỚP {classConfig.className}</span>
             </div>
             <p className="text-xs text-teal-100 mt-0.5">
               {classConfig.schoolName} • Năm học {classConfig.schoolYear} • Sĩ số chính thức: {students.length} học sinh • Chỉ GVCN xác nhận mới ghi dữ liệu chính thức.
@@ -360,7 +371,7 @@ export function OfficerReconciliationModal({
                   : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
               }`}
             >
-              <span>1. Chọn 7 học sinh chính thức</span>
+              <span>1. Chọn {governance.totalPositions} học sinh chính thức</span>
             </button>
             <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             <button
@@ -384,7 +395,7 @@ export function OfficerReconciliationModal({
                   : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
               }`}
             >
-              <span>3. Bảng kiểm tra &amp; Kích hoạt 7 vị trí</span>
+              <span>3. Bảng kiểm tra &amp; Kích hoạt {governance.totalPositions} vị trí</span>
             </button>
           </div>
 
@@ -781,7 +792,7 @@ export function OfficerReconciliationModal({
               {/* Bảng xem trước 7 vị trí theo đúng cấu trúc Mục VIII */}
               <div className="border border-slate-200 rounded-2xl overflow-hidden">
                 <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-bold text-xs text-[#102744] uppercase">
-                  Bảng xem trước 7 vị trí chính thức sau xác nhận
+                  Bảng xem trước {governance.totalPositions} vị trí chính thức sau xác nhận
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -865,7 +876,7 @@ export function OfficerReconciliationModal({
                 </div>
                 {draftValidation.studentRoleDiffs.length === 0 ? (
                   <div className="text-xs text-slate-500">
-                    Chức vụ trên toàn bộ {students.length} hồ sơ học sinh đã khớp với lựa chọn (vẫn sẽ tạo/cập nhật 7 bản ghi phân công duy nhất <code>role_assignments</code>).
+                    Chức vụ trên toàn bộ {students.length} hồ sơ học sinh đã khớp với lựa chọn (vẫn sẽ tạo/cập nhật {governance.totalPositions} bản ghi phân công duy nhất <code>role_assignments</code>).
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs max-h-48 overflow-y-auto pr-1">
@@ -955,9 +966,9 @@ export function OfficerReconciliationModal({
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>
-                    Hiện có <strong>{governance.confirmedPositionsCount}/7 vị trí đã xác nhận chính thức</strong> và{' '}
+                    Hiện có <strong>{governance.confirmedPositionsCount}/{governance.totalPositions} vị trí đã xác nhận chính thức</strong> và{' '}
                     <strong>{governance.duplicatePositionsCount} vị trí còn trùng</strong>. Nút{' '}
-                    <strong>&ldquo;Xác nhận và kích hoạt 7 vị trí&rdquo;</strong> chỉ mở khi cả 7 vị trí đã được GVCN xác nhận duy nhất ở Bước 1 &amp; Bước 2.
+                    <strong>&ldquo;Xác nhận và kích hoạt {governance.totalPositions} vị trí&rdquo;</strong> chỉ mở khi cả {governance.totalPositions} vị trí đã được GVCN xác nhận duy nhất ở Bước 1 &amp; Bước 2.
                   </div>
                 </div>
               )}
@@ -966,7 +977,7 @@ export function OfficerReconciliationModal({
                 <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-bold text-xs sm:text-sm text-[#102744]">
-                      BẢNG KIỂM TRA TRƯỚC KHI KÍCH HOẠT (7 VỊ TRÍ CÁN BỘ LỚP)
+                      BẢNG KIỂM TRA TRƯỚC KHI KÍCH HOẠT ({governance.totalPositions} VỊ TRÍ CÁN BỘ LỚP)
                     </div>
                     <div className="text-[11px] text-slate-500">
                       Mỗi lần kích hoạt sẽ chạy đủ 8 bước kiểm tra (danh sách lớp, Mã MOET, StudentId, chức vụ chính thức, Firebase UID, cờ khóa bảo mật, đồng bộ backend).
@@ -982,7 +993,7 @@ export function OfficerReconciliationModal({
                     <span>
                       {isRunningBatchActivate
                         ? 'Đang xác minh từng tài khoản...'
-                        : 'Xác nhận và kích hoạt 7 vị trí'}
+                        : `Xác nhận và kích hoạt ${governance.totalPositions} vị trí`}
                     </span>
                   </button>
                 </div>
@@ -1238,7 +1249,7 @@ export function OfficerReconciliationModal({
                             try {
                               await onRevokeOfficerAccount(
                                 a.account,
-                                'Thu hồi tài khoản sai liên kết sau khi GVCN rà soát 7 vị trí'
+                                `Thu hồi tài khoản sai liên kết sau khi GVCN rà soát ${governance.totalPositions} vị trí`
                               );
                               setSuccessMsg(
                                 `Đã thu hồi quyền của tài khoản sai liên kết "${a.account.nickname}".`
@@ -1270,7 +1281,7 @@ export function OfficerReconciliationModal({
             <Users className="w-4 h-4 text-[#0C9BA6] shrink-0" />
             <span>
               {step === 1
-                ? 'Bước 1/3: Chọn đúng 1 học sinh cho từng vị trí trong 7 vị trí cán bộ lớp.'
+                ? `Bước 1/3: Chọn đúng 1 học sinh cho từng vị trí trong ${governance.totalPositions} vị trí cán bộ lớp.`
                 : step === 2
                   ? 'Bước 2/3: Kiểm tra bảng xem trước & tải sao lưu trước khi xác nhận Giai đoạn 2.'
                   : 'Bước 3/3: Kiểm tra đủ 8 điều kiện an toàn và kích hoạt từng tài khoản hoặc đồng loạt.'}

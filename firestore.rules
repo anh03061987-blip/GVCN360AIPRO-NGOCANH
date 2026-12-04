@@ -97,6 +97,7 @@ service cloud.firestore {
     function officerCanCreateTicketType(userId, workspaceId, ticketType, roleId) {
       return officerHasRole(userId, workspaceId, roleId) && (
         (roleId == 'lop_truong' && (ticketType in ['diem_danh', 'ne_nep'])) ||
+        (roleId == 'lop_pho_lao_dong' && ticketType == 'ne_nep') ||
         ((roleId in ['to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4']) && (ticketType in ['diem_danh', 'ne_nep'])) ||
         (roleId == 'thu_quy' && ticketType == 'thu_chi') ||
         (roleId == 'bi_thu' && ticketType == 'chi_doan')
@@ -175,7 +176,7 @@ service cloud.firestore {
         (!('rosterOrder' in data) || (data.rosterOrder is int && data.rosterOrder >= 1 && data.rosterOrder <= 500)) &&
         data.role is string && data.role.size() > 0 && data.role.size() <= 40 &&
         (!('secondRole' in data) || (data.secondRole is string && data.secondRole.size() <= 40)) &&
-        (!('roles' in data) || (data.roles is list && data.roles.size() <= 2 && data.roles.hasOnly(['lop_truong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu']))) &&
+        (!('roles' in data) || (data.roles is list && data.roles.size() <= 2 && data.roles.hasOnly(['lop_truong', 'lop_pho_lao_dong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu']))) &&
         (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
         data.meritPoints is number &&
         (!('attendancePresent' in data) || data.attendancePresent is number) &&
@@ -450,7 +451,7 @@ service cloud.firestore {
       return roles is list &&
         roles.size() >= 1 &&
         roles.size() <= 2 &&
-        roles.hasOnly(['lop_truong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu']);
+        roles.hasOnly(['lop_truong', 'lop_pho_lao_dong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu']);
     }
 
     function isValidOfficerDirectory(data, nicknameId) {
@@ -524,7 +525,7 @@ service cloud.firestore {
         data.keys().hasOnly(['ownerUid', 'roleId', 'studentId', 'studentCode', 'moetCode', 'studentName', 'team', 'officerUid', 'nickname', 'status', 'teamMismatchAcknowledged', 'confirmedByEmail', 'confirmedAtMs', 'createdAt', 'updatedAt']) &&
         hasValidOwnerAndTimestamps(data, userId) &&
         data.roleId == roleId &&
-        data.roleId in ['lop_truong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu'] &&
+        data.roleId in ['lop_truong', 'lop_pho_lao_dong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu'] &&
         data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 40 &&
         data.studentCode is string && data.studentCode.size() > 0 && data.studentCode.size() <= 40 &&
         (!('moetCode' in data) || (data.moetCode is string && data.moetCode.size() <= 40)) &&
@@ -542,7 +543,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerUid', 'roleId', 'previousStudentId', 'previousStudentName', 'newStudentId', 'newStudentName', 'reason', 'changedByEmail', 'changedAtMs', 'createdAt']) &&
         data.keys().hasOnly(['ownerUid', 'roleId', 'previousStudentId', 'previousStudentName', 'newStudentId', 'newStudentName', 'reason', 'changedByEmail', 'changedAtMs', 'createdAt']) &&
         data.ownerUid is string && data.ownerUid == userId &&
-        data.roleId in ['lop_truong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu'] &&
+        data.roleId in ['lop_truong', 'lop_pho_lao_dong', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'thu_quy', 'bi_thu'] &&
         data.previousStudentId is string && data.previousStudentId.size() <= 40 &&
         data.previousStudentName is string && data.previousStudentName.size() <= 150 &&
         data.newStudentId is string && data.newStudentId.size() <= 40 &&
@@ -1088,10 +1089,12 @@ service cloud.firestore {
           allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(studentCode) && (
             isApprovedTeacher(userId) ||
             officerHasRole(userId, workspaceId, 'lop_truong') ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong') ||
             (officerHasAnyTeamLeaderRole(userId, workspaceId) && resource.data.team == officerMembership().assignedTeam)
           );
           allow list: if isApprovedTeacher(userId) ||
             officerHasRole(userId, workspaceId, 'lop_truong') ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong') ||
             (officerHasAnyTeamLeaderRole(userId, workspaceId) && resource.data.team == officerMembership().assignedTeam);
           allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(studentCode) && isApprovedTeacher(userId) &&
             parentUserExists(userId) &&
@@ -1302,9 +1305,12 @@ service cloud.firestore {
         match /emulation_standards/{ruleId} {
           allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(ruleId) && (
             isApprovedTeacher(userId) ||
-            officerHasAnyTeamLeaderRole(userId, workspaceId)
+            officerHasAnyTeamLeaderRole(userId, workspaceId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
           );
-          allow list: if isApprovedTeacher(userId) || officerHasAnyTeamLeaderRole(userId, workspaceId);
+          allow list: if isApprovedTeacher(userId) ||
+            officerHasAnyTeamLeaderRole(userId, workspaceId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong');
           allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(ruleId) && isApprovedTeacher(userId) &&
             parentUserExists(userId) &&
             isValidEmulationStandards(incoming(), userId) &&

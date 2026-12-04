@@ -65,6 +65,7 @@ export interface TeacherKeyPublicStatus {
 
 export type OfficerRoleId =
   | 'lop_truong'
+  | 'lop_pho_lao_dong'
   | 'to_truong_1'
   | 'to_truong_2'
   | 'to_truong_3'

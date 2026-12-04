@@ -138,7 +138,7 @@
           "maxItems": 2,
           "items": {
             "type": "string",
-            "enum": ["lop_truong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"]
+            "enum": ["lop_truong", "lop_pho_lao_dong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"]
           }
         },
         "note": { "type": "string", "maxLength": 500 },
@@ -574,7 +574,7 @@
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128 },
-        "roleId": { "type": "string", "enum": ["lop_truong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"] },
+        "roleId": { "type": "string", "enum": ["lop_truong", "lop_pho_lao_dong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"] },
         "studentId": { "type": "string", "maxLength": 40 },
         "studentCode": { "type": "string", "maxLength": 40 },
         "moetCode": { "type": "string", "maxLength": 40 },
@@ -597,7 +597,7 @@
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128 },
-        "roleId": { "type": "string", "enum": ["lop_truong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"] },
+        "roleId": { "type": "string", "enum": ["lop_truong", "lop_pho_lao_dong", "to_truong_1", "to_truong_2", "to_truong_3", "to_truong_4", "thu_quy", "bi_thu"] },
         "previousStudentId": { "type": "string", "maxLength": 40 },
         "previousStudentName": { "type": "string", "maxLength": 150 },
         "newStudentId": { "type": "string", "maxLength": 40 },
