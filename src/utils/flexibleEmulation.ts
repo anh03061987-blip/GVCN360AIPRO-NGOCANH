@@ -1,7 +1,9 @@
 import type {
+  AttendanceRecord,
   FlexibleBonusCriterion,
   FlexibleEmulationConfig,
   FlexibleEmulationRecord,
+  FlexibleNeutralCriterion,
   FlexibleRecordStatus,
   FlexibleStudentWeekSummary,
   FlexibleTeamHistoryRecord,
@@ -71,6 +73,56 @@ export const DEFAULT_COMMON_VIOLATIONS: FlexibleViolationCriterion[] = [
     points: 10,
     active: true,
   },
+  {
+    id: 'cv_unexcused_absence',
+    name: 'Vắng không phép',
+    synonyms: [
+      'vắng không phép',
+      'vắng học không phép',
+      'nghỉ không phép',
+      'nghỉ học không phép',
+      'vắng kp',
+      'nghỉ kp',
+      'vắng k phép',
+      'nghỉ k phép',
+      'vắng không có phép',
+      'nghỉ không có phép',
+      'bỏ học không phép',
+      'trốn tiết',
+      'cúp tiết',
+      'bỏ tiết',
+    ],
+    points: 10,
+    active: true,
+  },
+];
+
+export const DEFAULT_NEUTRAL_CRITERIA: FlexibleNeutralCriterion[] = [
+  {
+    id: 'EXCUSED_ABSENCE',
+    name: 'Vắng có phép',
+    synonyms: [
+      'vắng có phép',
+      'vắng học có phép',
+      'nghỉ có phép',
+      'nghỉ học có phép',
+      'vắng cp',
+      'nghỉ cp',
+      'vắng p',
+      'vắng (p)',
+      'nghỉ phép',
+      'có phép',
+      'xin phép nghỉ',
+      'nghỉ học có đơn xin phép',
+      'vắng có đơn xin phép',
+      'vắng có giấy phép',
+      'nghỉ ốm có phép',
+      'vắng ốm có phép',
+      'vắng có lý do chính đáng',
+    ],
+    points: 0,
+    active: true,
+  },
 ];
 
 export const DEFAULT_SPECIAL_VIOLATIONS: FlexibleViolationCriterion[] = [
@@ -90,8 +142,15 @@ export const DEFAULT_SPECIAL_VIOLATIONS: FlexibleViolationCriterion[] = [
   },
   {
     id: 'sp_smoking',
-    name: 'Hút thuốc, sử dụng thuốc lá điện tử',
-    synonyms: ['hút thuốc', 'thuốc lá điện tử', 'thuốc lá', 'vape', 'pod', 'hút pod', 'hút vape'],
+    name: 'Hút thuốc',
+    synonyms: ['hút thuốc', 'hút thuốc lá', 'thuốc lá'],
+    points: 50,
+    active: true,
+  },
+  {
+    id: 'sp_e_cigarette',
+    name: 'Sử dụng thuốc lá điện tử',
+    synonyms: ['thuốc lá điện tử', 'sử dụng thuốc lá điện tử', 'hút thuốc lá điện tử', 'vape', 'pod', 'hút pod', 'hút vape'],
     points: 50,
     active: true,
   },
@@ -113,23 +172,21 @@ export const DEFAULT_SPECIAL_VIOLATIONS: FlexibleViolationCriterion[] = [
   },
   {
     id: 'sp_cheating',
-    name: 'Quay tài liệu, quay cóp, gian lận trong kiểm tra',
-    synonyms: [
-      'quay tài liệu',
-      'quay cóp',
-      'gian lận trong kiểm tra',
-      'gian lận kiểm tra',
-      'gian lận thi cử',
-      'phao thi',
-      'chép tài liệu',
-      'nhìn bài',
-    ],
+    name: 'Quay tài liệu, quay cóp',
+    synonyms: ['quay tài liệu', 'quay cóp', 'phao thi', 'chép tài liệu', 'nhìn bài'],
+    points: 50,
+    active: true,
+  },
+  {
+    id: 'sp_exam_fraud',
+    name: 'Gian lận trong kiểm tra',
+    synonyms: ['gian lận trong kiểm tra', 'gian lận kiểm tra', 'gian lận thi cử', 'gian lận'],
     points: 50,
     active: true,
   },
   {
     id: 'sp_phone',
-    name: 'Mang hoặc sử dụng điện thoại di động trái quy định',
+    name: 'Mang hoặc sử dụng điện thoại trái quy định',
     synonyms: [
       'sử dụng điện thoại',
       'dùng điện thoại',
@@ -202,6 +259,7 @@ export function createDefaultFlexibleEmulationConfig(
     allowNegative: true,
     commonViolationRequiresApproval: true,
     speakingRequiresApproval: true,
+    excusedAbsenceRequiresApproval: true,
     semester1EndWeek: 18,
     commonViolations: DEFAULT_COMMON_VIOLATIONS.map((c) => ({
       ...c,
@@ -210,6 +268,10 @@ export function createDefaultFlexibleEmulationConfig(
     specialViolations: DEFAULT_SPECIAL_VIOLATIONS.map((s) => ({
       ...s,
       synonyms: [...s.synonyms],
+    })),
+    neutralCriteria: DEFAULT_NEUTRAL_CRITERIA.map((n) => ({
+      ...n,
+      synonyms: [...n.synonyms],
     })),
     otherBonusCatalog: DEFAULT_OTHER_BONUS_CATALOG.map((b) => ({ ...b })),
     ...overrides,
@@ -340,6 +402,52 @@ const UNCERTAINTY_OR_NEGATION_PATTERNS = [
   /\bcan xac minh\b/,
 ];
 
+const AMBIGUOUS_ABSENCE_PATTERNS = [
+  /\bvang chua ro\b/,
+  /\bnghi chua ro\b/,
+  /\bvang khong ro\b/,
+  /\bnghi khong ro\b/,
+  /\bvang chua co phep\b/,
+  /\bnghi chua co phep\b/,
+  /\bchua co phep\b/,
+  /\bchua xac nhan co phep\b/,
+  /\bchua xac minh co phep\b/,
+  /\bchua ro co phep\b/,
+  /\bchua ro ly do\b/,
+  /\bkhong ro ly do\b/,
+  /\bchua biet ly do\b/,
+  /\bchua xin phep ro\b/,
+  /\bnghi chua biet co phep\b/,
+  /\bvang chua biet co phep\b/,
+];
+
+const BARE_AMBIGUOUS_ABSENCE_EXACT = new Set([
+  'vang',
+  'vang hoc',
+  'vang mat',
+  'nghi',
+  'nghi hoc',
+  'vang buoi sang',
+  'vang buoi chieu',
+  'vang tiet',
+  'nghi buoi sang',
+  'nghi buoi chieu',
+]);
+
+const EXPLICIT_UNEXCUSED_ABSENCE_PATTERNS = [
+  /\bkhong phep\b/,
+  /\bk phep\b/,
+  /\bkhong co phep\b/,
+  /\bvang kp\b/,
+  /\bnghi kp\b/,
+  /\bkp\b/,
+  /\bbo hoc\b/,
+  /\btron tiet\b/,
+  /\bcup tiet\b/,
+  /\bbo tiet\b/,
+  /\btron hoc\b/,
+];
+
 function containsKeywordToken(haystackNorm: string, haystackNoAccent: string, keyword: string): boolean {
   const kwNorm = normalizeVietnameseText(keyword);
   const kwNoAccent = stripVietnameseDiacritics(keyword);
@@ -353,14 +461,42 @@ function hasUncertaintyOrNegation(textNoAccent: string): boolean {
   return UNCERTAINTY_OR_NEGATION_PATTERNS.some((pattern) => pattern.test(textNoAccent));
 }
 
+function isAmbiguousAbsenceText(textNoAccent: string): boolean {
+  if (BARE_AMBIGUOUS_ABSENCE_EXACT.has(textNoAccent)) return true;
+  if (AMBIGUOUS_ABSENCE_PATTERNS.some((pattern) => pattern.test(textNoAccent))) return true;
+  // Các câu dạng "vắng tiết 3", "nghỉ học sáng thứ 2" không nêu có phép hay không phép
+  const mentionsAbsence = /\b(vang|nghi hoc|vang hoc|vang mat)\b/.test(textNoAccent);
+  const mentionsExcusedOrUnexcused =
+    /\b(co phep|cp|nghi phep|xin phep|don xin phep|giay phep|ly do chinh dang|vang p|khong phep|k phep|kp|tron tiet|cup tiet|bo tiet|bo hoc)\b/.test(
+      textNoAccent
+    );
+  if (mentionsAbsence && !mentionsExcusedOrUnexcused) {
+    return true;
+  }
+  return false;
+}
+
+function isExplicitUnexcusedAbsenceText(textNoAccent: string): boolean {
+  return EXPLICIT_UNEXCUSED_ABSENCE_PATTERNS.some((pattern) => pattern.test(textNoAccent));
+}
+
+export function isUnexcusedAbsenceRecord(rec: Pick<FlexibleEmulationRecord, 'eventType' | 'categoryId' | 'categoryName' | 'originalContent'>): boolean {
+  if (rec.eventType !== 'common_violation') return false;
+  if (rec.categoryId === 'cv_unexcused_absence') return true;
+  const checkText = stripVietnameseDiacritics(`${rec.categoryName || ''} ${rec.originalContent || ''}`);
+  return isExplicitUnexcusedAbsenceText(checkText);
+}
+
 /**
- * Bộ phân loại hành vi theo quy tắc + từ điển đồng nghĩa (hoạt động 100% không cần Gemini API key):
- * 1. Chuẩn hóa chữ hoa/thường, khoảng trắng, dấu câu.
- * 2. Đối chiếu danh mục Vi phạm đặc biệt đang bật (ưu tiên cao nhất).
- * 3. Đối chiếu danh mục Vi phạm thông thường đang bật.
- * 4. Nếu có dấu hiệu phủ định/nghi vấn/chưa xác minh hoặc khớp nhiều tiêu chí đặc biệt
- *    -> đánh dấu `needsConfirmation = true`, KHÔNG tự áp mức trừ nặng một cách máy móc.
- * 5. Mỗi hành vi chỉ áp dụng tối đa MỘT tiêu chí duy nhất (không cộng dồn điểm trừ trùng từ khóa).
+ * Bộ phân loại hành vi theo thứ tự ưu tiên 5 bước (hoạt động 100% không cần Gemini API key):
+ * Bước 1: Chuẩn hóa chữ hoa/thường, dấu tiếng Việt, khoảng trắng, ký tự thừa.
+ * Bước 2: Kiểm tra nhóm Ghi nhận chuyên cần trung tính (Vắng có phép = 0 điểm) & vắng học mơ hồ:
+ *         - Vắng chưa rõ lý do / chưa xác nhận có phép -> `needsConfirmation = true`, 0 điểm (không tự trừ, không tự coi là có phép).
+ *         - Không bao giờ nhầm "vắng không phép / KP" thành "vắng có phép / CP".
+ *         - Khớp `EXCUSED_ABSENCE` -> `eventType: 'excused_absence'`, `severity: 'neutral'`, `configuredPoint: 0`.
+ * Bước 3: Đối chiếu danh mục Vi phạm đặc biệt đang bật.
+ * Bước 4: Đối chiếu danh mục Vi phạm thông thường đang bật (bao gồm Vắng không phép).
+ * Bước 5: Nội dung chưa rõ -> chuyển `needsConfirmation = true`.
  */
 export function classifySingleViolationText(
   rawEntry: string,
@@ -371,10 +507,96 @@ export function classifySingleViolationText(
   const normalizedContent = normalizeVietnameseText(originalContent);
   const noAccent = stripVietnameseDiacritics(originalContent);
   const uncertainOrNegated = hasUncertaintyOrNegation(noAccent);
+  const explicitUnexcused = isExplicitUnexcusedAbsenceText(noAccent);
 
+  const activeNeutrals = (
+    config.neutralCriteria && config.neutralCriteria.length > 0
+      ? config.neutralCriteria
+      : DEFAULT_NEUTRAL_CRITERIA
+  ).filter((n) => n.active);
   const activeSpecials = (config.specialViolations || []).filter((s) => s.active);
   const activeCommons = (config.commonViolations || []).filter((c) => c.active);
 
+  // BƯỚC 2A: Vắng học mơ hồ / chưa xác minh có phép hay không phép -> Cần xác nhận, tuyệt đối không tự trừ điểm
+  if (!explicitUnexcused && isAmbiguousAbsenceText(noAccent)) {
+    return {
+      tempId: `pv_${index}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      originalContent,
+      normalizedContent,
+      eventType: 'common_violation',
+      severity: 'normal',
+      categoryId: 'absence_needs_confirmation',
+      categoryName: 'Vắng học — Cần xác minh có phép/không phép',
+      configuredPoint: 0,
+      needsConfirmation: true,
+      classificationNote:
+        'Chưa xác định rõ vắng có phép hay vắng không phép. Hệ thống tạm giữ 0 điểm và chuyển trạng thái Cần xác nhận để GVCN kiểm duyệt.',
+      matchedKeywords: [],
+    };
+  }
+
+  // BƯỚC 2B: Nhóm ghi nhận chuyên cần trung tính (Vắng có phép — 0 điểm, KHÔNG tính là vi phạm)
+  if (!explicitUnexcused) {
+    const neutralMatches: {
+      criterion: FlexibleNeutralCriterion;
+      matchedKeywords: string[];
+      longestKeywordLen: number;
+    }[] = [];
+
+    for (const criterion of activeNeutrals) {
+      const candidates = [criterion.name, ...(criterion.synonyms || [])].filter(Boolean);
+      const matchedKeywords: string[] = [];
+      for (const kw of candidates) {
+        if (containsKeywordToken(normalizedContent, noAccent, kw)) {
+          matchedKeywords.push(kw);
+        }
+      }
+      if (matchedKeywords.length > 0) {
+        const longestKeywordLen = Math.max(...matchedKeywords.map((k) => k.length));
+        neutralMatches.push({ criterion, matchedKeywords, longestKeywordLen });
+      }
+    }
+
+    if (neutralMatches.length > 0) {
+      neutralMatches.sort((a, b) => b.longestKeywordLen - a.longestKeywordLen);
+      const best = neutralMatches[0];
+
+      // Guard against negated statements like "không phải vắng có phép" or "chưa xác minh vắng có phép"
+      if (uncertainOrNegated) {
+        return {
+          tempId: `pv_${index}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          originalContent,
+          normalizedContent,
+          eventType: 'common_violation',
+          severity: 'normal',
+          categoryId: 'absence_needs_confirmation',
+          categoryName: 'Vắng học — Cần xác minh có phép/không phép',
+          configuredPoint: 0,
+          needsConfirmation: true,
+          classificationNote:
+            'Nội dung nghỉ học có yếu tố nghi vấn/chưa xác minh; chuyển Cần xác nhận và tạm giữ 0 điểm để GVCN kiểm tra.',
+          matchedKeywords: best.matchedKeywords,
+        };
+      }
+
+      return {
+        tempId: `pv_${index}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        originalContent,
+        normalizedContent,
+        eventType: 'excused_absence',
+        severity: 'neutral',
+        categoryId: best.criterion.id || 'EXCUSED_ABSENCE',
+        categoryName: best.criterion.name || 'Vắng có phép',
+        configuredPoint: 0,
+        needsConfirmation: false,
+        classificationNote:
+          'Ghi nhận chuyên cần trung tính (Vắng có phép) — Không trừ điểm thi đua (0 điểm) và không tính vào số lượt vi phạm.',
+        matchedKeywords: best.matchedKeywords,
+      };
+    }
+  }
+
+  // BƯỚC 3: Đối chiếu danh mục Vi phạm đặc biệt đang bật
   const specialMatches: {
     criterion: FlexibleViolationCriterion;
     matchedKeywords: string[];
@@ -395,9 +617,7 @@ export function classifySingleViolationText(
     }
   }
 
-  // Trường hợp có từ khóa vi phạm đặc biệt
   if (specialMatches.length > 0) {
-    // Ưu tiên tiêu chí khớp cụm từ dài nhất, sau đó là điểm trừ cao hơn (nhưng chỉ áp 1 tiêu chí duy nhất)
     specialMatches.sort(
       (a, b) =>
         b.longestKeywordLen - a.longestKeywordLen ||
@@ -412,6 +632,7 @@ export function classifySingleViolationText(
         originalContent,
         normalizedContent,
         eventType: 'common_violation',
+        severity: 'normal',
         categoryId: 'needs_confirmation_ambiguous',
         categoryName: `Cần GVCN xác minh (liên quan: ${best.criterion.name})`,
         configuredPoint: 0,
@@ -427,6 +648,7 @@ export function classifySingleViolationText(
       originalContent,
       normalizedContent,
       eventType: 'special_violation',
+      severity: 'special',
       categoryId: best.criterion.id,
       categoryName: best.criterion.name,
       configuredPoint: Number(best.criterion.points) || 0,
@@ -438,14 +660,25 @@ export function classifySingleViolationText(
     };
   }
 
-  // Đối chiếu danh mục vi phạm thông thường
+  // BƯỚC 4: Đối chiếu danh mục Vi phạm thông thường đang bật (bao gồm Vắng không phép)
+  // Đảm bảo luôn có từ khóa Vắng không phép dự phòng nếu cấu hình cũ chưa bổ sung cv_unexcused_absence
+  const effectiveCommons = activeCommons.some((c) => c.id === 'cv_unexcused_absence')
+    ? activeCommons
+    : [
+        ...activeCommons,
+        {
+          ...DEFAULT_COMMON_VIOLATIONS.find((d) => d.id === 'cv_unexcused_absence')!,
+          points: config.commonViolationPoints,
+        },
+      ];
+
   const commonMatches: {
     criterion: FlexibleViolationCriterion;
     matchedKeywords: string[];
     longestKeywordLen: number;
   }[] = [];
 
-  for (const criterion of activeCommons) {
+  for (const criterion of effectiveCommons) {
     const candidates = [criterion.name, ...(criterion.synonyms || [])].filter(Boolean);
     const matchedKeywords: string[] = [];
     for (const kw of candidates) {
@@ -467,12 +700,13 @@ export function classifySingleViolationText(
         ? best.criterion.points
         : config.commonViolationPoints;
 
-    if (uncertainOrNegated) {
+    if (uncertainOrNegated && !explicitUnexcused) {
       return {
         tempId: `pv_${index}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         originalContent,
         normalizedContent,
         eventType: 'common_violation',
+        severity: 'normal',
         categoryId: best.criterion.id,
         categoryName: best.criterion.name,
         configuredPoint: 0,
@@ -488,6 +722,7 @@ export function classifySingleViolationText(
       originalContent,
       normalizedContent,
       eventType: 'common_violation',
+      severity: 'normal',
       categoryId: best.criterion.id,
       categoryName: best.criterion.name,
       configuredPoint: Number(pointValue),
@@ -497,12 +732,13 @@ export function classifySingleViolationText(
     };
   }
 
-  // Không khớp danh mục cụ thể -> gợi ý vi phạm thông thường và đánh dấu cần xác nhận nếu mô tả mơ hồ
+  // BƯỚC 5: Không khớp danh mục cụ thể -> gợi ý vi phạm thông thường và đánh dấu cần xác nhận
   return {
     tempId: `pv_${index}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     originalContent,
     normalizedContent,
     eventType: 'common_violation',
+    severity: 'normal',
     categoryId: 'common_unclassified',
     categoryName: uncertainOrNegated
       ? 'Mô tả chưa rõ / cần xác minh'
@@ -599,6 +835,10 @@ function applyScoreBounds(
 }
 
 function getEffectiveApprovedPoints(record: FlexibleEmulationRecord): number {
+  // BẤT BIẾN: Vắng có phép (excused_absence) LUÔN = 0 điểm, không bao giờ trừ hoặc cộng điểm
+  if (record.eventType === 'excused_absence') {
+    return 0;
+  }
   const qty = Math.max(1, Number(record.quantity) || 1);
   // Khi đã duyệt, approvedPoint là tổng điểm chính thức của bản ghi (hoặc fallback từ configuredPoint * qty cho dữ liệu cũ)
   if (Number.isFinite(record.approvedPoint) && record.approvedPoint > 0) {
@@ -611,6 +851,9 @@ function getEffectiveApprovedPoints(record: FlexibleEmulationRecord): number {
 }
 
 function getEffectivePendingPoints(record: FlexibleEmulationRecord): number {
+  if (record.eventType === 'excused_absence') {
+    return 0;
+  }
   const qty = Math.max(1, Number(record.quantity) || 1);
   if (record.eventType === 'other_bonus') {
     return 0; // Đề xuất điểm cộng khác chưa có điểm chính thức trước khi GVCN duyệt và nhập điểm
@@ -714,6 +957,8 @@ export function calculateFlexibleWeekStandings({
       commonViolationCount: 0,
       specialViolationCount: 0,
       totalViolationCount: 0,
+      excusedAbsenceCount: 0,
+      unexcusedAbsenceCount: 0,
       approvedDeductionPoints: 0,
       speakingCount: 0,
       approvedSpeakingPoints: 0,
@@ -751,9 +996,15 @@ export function calculateFlexibleWeekStandings({
 
     if (rec.status === 'approved') {
       const pts = getEffectiveApprovedPoints(rec);
-      if (rec.eventType === 'common_violation') {
+      if (rec.eventType === 'excused_absence') {
+        // Vắng có phép: chỉ thống kê chuyên cần, TUYỆT ĐỐI KHÔNG cộng vào vi phạm hay điểm trừ
+        summary.excusedAbsenceCount += qty;
+      } else if (rec.eventType === 'common_violation') {
         summary.commonViolationCount += qty;
         summary.totalViolationCount += qty;
+        if (isUnexcusedAbsenceRecord(rec)) {
+          summary.unexcusedAbsenceCount += qty;
+        }
         summary.approvedDeductionPoints += pts;
         summary.provisionalDeductionPoints += pts;
       } else if (rec.eventType === 'special_violation') {
@@ -787,6 +1038,7 @@ export function calculateFlexibleWeekStandings({
     } else if (rec.eventType === 'speaking') {
       summary.provisionalBonusPoints += pendingPts;
     }
+    // excused_absence pending also contributes 0 to provisional deduction
   }
 
   // Finalize student scores
@@ -818,6 +1070,8 @@ export function calculateFlexibleWeekStandings({
     const commonViolationCount = members.reduce((sum, m) => sum + m.commonViolationCount, 0);
     const specialViolationCount = members.reduce((sum, m) => sum + m.specialViolationCount, 0);
     const totalViolationCount = members.reduce((sum, m) => sum + m.totalViolationCount, 0);
+    const excusedAbsenceCount = members.reduce((sum, m) => sum + m.excusedAbsenceCount, 0);
+    const unexcusedAbsenceCount = members.reduce((sum, m) => sum + m.unexcusedAbsenceCount, 0);
     const totalDeductionPoints = members.reduce((sum, m) => sum + m.approvedDeductionPoints, 0);
     const speakingCount = members.reduce((sum, m) => sum + m.speakingCount, 0);
     const totalSpeakingPoints = members.reduce((sum, m) => sum + m.approvedSpeakingPoints, 0);
@@ -831,6 +1085,7 @@ export function calculateFlexibleWeekStandings({
     );
 
     // No intermediate rounding; guard against divide-by-zero
+    // excusedAbsenceCount NEVER affects team average or tie-breaker rates
     const averageOfficialScore = memberCount > 0 ? totalOfficialScore / memberCount : 0;
     const averageProvisionalScore = memberCount > 0 ? totalProvisionalScore / memberCount : 0;
     const specialViolationRate = memberCount > 0 ? specialViolationCount / memberCount : 0;
@@ -846,6 +1101,8 @@ export function calculateFlexibleWeekStandings({
       commonViolationCount,
       specialViolationCount,
       totalViolationCount,
+      excusedAbsenceCount,
+      unexcusedAbsenceCount,
       totalDeductionPoints,
       speakingCount,
       totalSpeakingPoints,
@@ -995,6 +1252,8 @@ export interface StudentWeeklyTrendPoint {
   violationCount: number;
   commonViolationCount: number;
   specialViolationCount: number;
+  excusedAbsenceCount: number;
+  unexcusedAbsenceCount: number;
   speakingCount: number;
   otherBonusCount: number;
   deductionPoints: number;
@@ -1017,6 +1276,8 @@ export interface StudentFlexibleProfileAggregation {
     totalViolationCount: number;
     commonViolationCount: number;
     specialViolationCount: number;
+    excusedAbsenceCount: number;
+    unexcusedAbsenceCount: number;
     totalDeductedPoints: number;
     totalSpeakingCount: number;
     totalSpeakingPoints: number;
@@ -1025,6 +1286,8 @@ export interface StudentFlexibleProfileAggregation {
     pendingCount: number;
   };
   violationBreakdown: StudentViolationBreakdownRow[];
+  excusedAbsenceRecords: FlexibleEmulationRecord[];
+  unexcusedAbsenceRecords: FlexibleEmulationRecord[];
   positiveContributions: FlexibleEmulationRecord[];
   weeklySeries: StudentWeeklyTrendPoint[];
   trendSummary: {
@@ -1113,6 +1376,8 @@ export function aggregateStudentFlexibleProfile(params: {
 
   let commonViolationCount = 0;
   let specialViolationCount = 0;
+  let excusedAbsenceCount = 0;
+  let unexcusedAbsenceCount = 0;
   let totalDeductedPoints = 0;
   let totalSpeakingCount = 0;
   let totalSpeakingPoints = 0;
@@ -1120,15 +1385,28 @@ export function aggregateStudentFlexibleProfile(params: {
   let totalOtherBonusPoints = 0;
 
   const breakdownMap = new Map<string, StudentViolationBreakdownRow>();
+  const excusedAbsenceRecords: FlexibleEmulationRecord[] = [];
+  const unexcusedAbsenceRecords: FlexibleEmulationRecord[] = [];
   const positiveContributions: FlexibleEmulationRecord[] = [];
 
   for (const rec of approvedRecords) {
     const qty = Math.max(1, Number(rec.quantity) || 1);
     const pts = getEffectiveApprovedPoints(rec);
 
-    if (rec.eventType === 'common_violation' || rec.eventType === 'special_violation') {
-      if (rec.eventType === 'common_violation') commonViolationCount += qty;
-      else specialViolationCount += qty;
+    if (rec.eventType === 'excused_absence') {
+      // BẤT BIẾN: Vắng có phép chỉ thống kê chuyên cần, tuyệt đối KHÔNG cộng vào vi phạm hay điểm trừ
+      excusedAbsenceCount += qty;
+      excusedAbsenceRecords.push(rec);
+    } else if (rec.eventType === 'common_violation' || rec.eventType === 'special_violation') {
+      if (rec.eventType === 'common_violation') {
+        commonViolationCount += qty;
+        if (isUnexcusedAbsenceRecord(rec)) {
+          unexcusedAbsenceCount += qty;
+          unexcusedAbsenceRecords.push(rec);
+        }
+      } else {
+        specialViolationCount += qty;
+      }
       totalDeductedPoints += pts;
 
       const catKey = `${rec.eventType}::${rec.categoryId || rec.categoryName}`;
@@ -1208,6 +1486,8 @@ export function aggregateStudentFlexibleProfile(params: {
         violationCount: snapSummary.totalViolationCount,
         commonViolationCount: snapSummary.commonViolationCount,
         specialViolationCount: snapSummary.specialViolationCount,
+        excusedAbsenceCount: snapSummary.excusedAbsenceCount || 0,
+        unexcusedAbsenceCount: snapSummary.unexcusedAbsenceCount || 0,
         speakingCount: snapSummary.speakingCount,
         otherBonusCount: snapSummary.otherBonusCount,
         deductionPoints: snapSummary.approvedDeductionPoints,
@@ -1219,6 +1499,8 @@ export function aggregateStudentFlexibleProfile(params: {
     const wkApproved = approvedRecords.filter((r) => parseWeekNumber(r.weekNumber || r.weekId) === wk);
     let wkCommon = 0;
     let wkSpecial = 0;
+    let wkExcused = 0;
+    let wkUnexcused = 0;
     let wkDeduct = 0;
     let wkSpeak = 0;
     let wkSpeakPts = 0;
@@ -1227,8 +1509,11 @@ export function aggregateStudentFlexibleProfile(params: {
     for (const r of wkApproved) {
       const qty = Math.max(1, Number(r.quantity) || 1);
       const pts = getEffectiveApprovedPoints(r);
-      if (r.eventType === 'common_violation') {
+      if (r.eventType === 'excused_absence') {
+        wkExcused += qty;
+      } else if (r.eventType === 'common_violation') {
         wkCommon += qty;
+        if (isUnexcusedAbsenceRecord(r)) wkUnexcused += qty;
         wkDeduct += pts;
       } else if (r.eventType === 'special_violation') {
         wkSpecial += qty;
@@ -1257,6 +1542,8 @@ export function aggregateStudentFlexibleProfile(params: {
       violationCount: wkCommon + wkSpecial,
       commonViolationCount: wkCommon,
       specialViolationCount: wkSpecial,
+      excusedAbsenceCount: wkExcused,
+      unexcusedAbsenceCount: wkUnexcused,
       speakingCount: wkSpeak,
       otherBonusCount: wkOther,
       deductionPoints: wkDeduct,
@@ -1269,7 +1556,6 @@ export function aggregateStudentFlexibleProfile(params: {
   const totalAccumulatedScore = weeklySeries.reduce((sum, w) => sum + w.officialScore, 0);
   const averageWeeklyScore = weeksCovered > 0 ? totalAccumulatedScore / weeksCovered : config.basePoints;
 
-  // Factual, non-stigmatizing trend indicator based on comparing early half vs recent half of weeks
   let trendSummary: StudentFlexibleProfileAggregation['trendSummary'];
   if (weeklySeries.length < 2) {
     trendSummary = {
@@ -1323,6 +1609,8 @@ export function aggregateStudentFlexibleProfile(params: {
       totalViolationCount: commonViolationCount + specialViolationCount,
       commonViolationCount,
       specialViolationCount,
+      excusedAbsenceCount,
+      unexcusedAbsenceCount,
       totalDeductedPoints,
       totalSpeakingCount,
       totalSpeakingPoints,
@@ -1331,10 +1619,244 @@ export function aggregateStudentFlexibleProfile(params: {
       pendingCount: pendingRecords.length,
     },
     violationBreakdown,
+    excusedAbsenceRecords,
+    unexcusedAbsenceRecords,
     positiveContributions,
     weeklySeries,
     trendSummary,
   };
+}
+
+export interface StudentAttendanceCheckItem {
+  id: string;
+  studentId: string;
+  studentCode?: string;
+  date: string;
+  status: 'present' | 'excused' | 'unexcused' | 'late';
+  session?: string;
+  note?: string;
+}
+
+/**
+ * Đối chiếu chống ghi trùng Vắng có phép giữa Phân hệ Điểm danh hằng ngày và Phân hệ Thi đua linh hoạt.
+ * - Khớp cùng học sinh + cùng ngày + (cùng tiết/buổi hoặc sổ điểm danh cả ngày) -> `exact_duplicate` (không đếm gấp đôi).
+ * - Khớp cùng học sinh + cùng ngày nhưng thiếu/lệch thông tin buổi/tiết -> `needs_reconciliation` (gắn cờ cần đối chiếu).
+ */
+export function checkAttendanceExcusedDuplication(params: {
+  studentId: string;
+  studentCode?: string;
+  studentName?: string;
+  eventDate: string;
+  subjectOrPeriod?: string;
+  attendanceRecords?: AttendanceRecord[];
+  studentAttendanceEntries?: StudentAttendanceCheckItem[];
+  existingFlexibleRecords: FlexibleEmulationRecord[];
+}): {
+  status: 'unique' | 'exact_duplicate' | 'needs_reconciliation';
+  note: string;
+  attendanceRefId?: string;
+} {
+  const targetDate = String(params.eventDate || '').slice(0, 10);
+  const normPeriod = stripVietnameseDiacritics(params.subjectOrPeriod || '');
+
+  // 1. Check existing FlexibleEmulationRecord excused absences for same student & date (ignore rejected/cancelled)
+  const sameDayFlex = params.existingFlexibleRecords.filter((r) => {
+    if (r.eventType !== 'excused_absence') return false;
+    if (r.status === 'rejected' || r.status === 'cancelled') return false;
+    const sameStudent =
+      r.studentId === params.studentId ||
+      Boolean(params.studentCode && r.studentCode === params.studentCode);
+    return sameStudent && String(r.eventDate || '').slice(0, 10) === targetDate;
+  });
+
+  if (sameDayFlex.length > 0) {
+    const exactFlex = sameDayFlex.find((r) => {
+      const existingPeriod = stripVietnameseDiacritics(r.subjectOrPeriod || '');
+      return existingPeriod === normPeriod;
+    });
+    if (exactFlex) {
+      return {
+        status: 'exact_duplicate',
+        note: `Đã có bản ghi Vắng có phép trùng ngày ${targetDate}${exactFlex.subjectOrPeriod ? ` (${exactFlex.subjectOrPeriod})` : ''} trong phân hệ thi đua — không nên ghi trùng lặp.`,
+        attendanceRefId: exactFlex.attendanceRefId || exactFlex.id,
+      };
+    }
+    return {
+      status: 'needs_reconciliation',
+      note: `Học sinh đã có bản ghi Vắng có phép ngày ${targetDate} ở buổi/tiết khác (${sameDayFlex[0].subjectOrPeriod || 'Chưa rõ tiết'}) — cần đối chiếu để tránh đếm trùng.`,
+      attendanceRefId: sameDayFlex[0].attendanceRefId || sameDayFlex[0].id,
+    };
+  }
+
+  // 2. Check structured per-student attendance entries (status === 'excused')
+  const structuredMatches = (params.studentAttendanceEntries || []).filter((a) => {
+    if (a.status !== 'excused') return false;
+    const sameStudent =
+      a.studentId === params.studentId ||
+      Boolean(params.studentCode && a.studentCode === params.studentCode);
+    return sameStudent && String(a.date || '').slice(0, 10) === targetDate;
+  });
+
+  if (structuredMatches.length > 0) {
+    const matched = structuredMatches[0];
+    const attSession = stripVietnameseDiacritics(matched.session || matched.note || '');
+    if (!normPeriod || !attSession || attSession.includes(normPeriod) || normPeriod.includes(attSession)) {
+      return {
+        status: 'exact_duplicate',
+        note: `Sổ điểm danh đã ghi nhận học sinh Vắng có phép ngày ${targetDate} (ID: ${matched.id}). Hệ thống liên kết cùng bản ghi, không tính trùng 2 lượt.`,
+        attendanceRefId: matched.id,
+      };
+    }
+    return {
+      status: 'needs_reconciliation',
+      note: `Sổ điểm danh đã có Vắng có phép ngày ${targetDate} (${matched.session || 'cả ngày'}) nhưng khác chi tiết tiết/buổi "${params.subjectOrPeriod}" — gắn cờ cần đối chiếu.`,
+      attendanceRefId: matched.id,
+    };
+  }
+
+  // 3. Check GVCN 360 daily AttendanceRecord summaries (`excusedCount > 0` and `absentSummary` mentions student)
+  const normName = stripVietnameseDiacritics(params.studentName || '');
+  const normCode = stripVietnameseDiacritics(params.studentCode || '');
+  if (normName || normCode) {
+    const summaryMatches = (params.attendanceRecords || []).filter((a) => {
+      if (a.excusedCount <= 0) return false;
+      if (String(a.date || '').slice(0, 10) !== targetDate) return false;
+      const summaryNorm = stripVietnameseDiacritics(a.absentSummary || '');
+      const mentionsStudent =
+        (normName && summaryNorm.includes(normName)) ||
+        (normCode && summaryNorm.includes(normCode));
+      if (!mentionsStudent) return false;
+      // Verify it's marked excused rather than unexcused in summary text
+      const mentionsExcused =
+        summaryNorm.includes('co phep') ||
+        /\bcp\b/.test(summaryNorm) ||
+        /\bp\b/.test(summaryNorm) ||
+        a.unexcusedCount === 0;
+      return mentionsExcused;
+    });
+
+    if (summaryMatches.length > 0) {
+      const matched = summaryMatches[0];
+      const attSession = stripVietnameseDiacritics(matched.session || '');
+      if (!normPeriod || !attSession || attSession.includes(normPeriod) || normPeriod.includes(attSession)) {
+        return {
+          status: 'exact_duplicate',
+          note: `Sổ điểm danh hằng ngày (${matched.session}, ${targetDate}) đã ghi nhận học sinh Vắng có phép — hệ thống liên kết cùng bản ghi, không tính trùng 2 lượt.`,
+          attendanceRefId: matched.id,
+        };
+      }
+      return {
+        status: 'needs_reconciliation',
+        note: `Sổ điểm danh ngày ${targetDate} (buổi ${matched.session}) đã có ghi nhận vắng có phép, khác chi tiết "${params.subjectOrPeriod}" — gắn cờ cần đối chiếu.`,
+        attendanceRefId: matched.id,
+      };
+    }
+  }
+
+  return {
+    status: 'unique',
+    note: '',
+  };
+}
+
+/**
+ * Tạo bản vá chuyển đổi giữa Vắng không phép <-> Vắng có phép khi học sinh bổ sung/đính chính đơn xin phép.
+ * Luôn giữ nguyên `originalContent` gốc và ghi rõ `adjustmentReason` để phục vụ audit log.
+ */
+export function buildAbsenceConversionPatch(params: {
+  record: FlexibleEmulationRecord;
+  targetType: 'excused_absence' | 'unexcused_absence';
+  reason: string;
+  config: FlexibleEmulationConfig;
+  actorEmail: string;
+  actorUid: string;
+  nowMs?: number;
+}): Partial<FlexibleEmulationRecord> {
+  const now = params.nowMs ?? Date.now();
+  const qty = Math.max(1, Number(params.record.quantity) || 1);
+  if (params.targetType === 'excused_absence') {
+    return {
+      eventType: 'excused_absence',
+      severity: 'neutral',
+      categoryId: 'EXCUSED_ABSENCE',
+      categoryName: 'Vắng có phép',
+      configuredPoint: 0,
+      approvedPoint: 0,
+      status: 'approved',
+      classificationNote: 'GVCN chuyển từ Vắng không phép sang Vắng có phép (hoàn lại điểm trừ, không tính là vi phạm).',
+      adjustmentReason: params.reason.trim() || 'Chuyển sang Vắng có phép sau khi xác minh đơn xin phép.',
+      approvedBy: params.actorEmail,
+      approvedByUid: params.actorUid,
+      approvedAtMs: now,
+      updatedAtMs: now,
+    };
+  }
+
+  const unexcusedCriterion =
+    (params.config.commonViolations || []).find((c) => c.id === 'cv_unexcused_absence') ||
+    DEFAULT_COMMON_VIOLATIONS.find((c) => c.id === 'cv_unexcused_absence')!;
+  const unitPts =
+    Number.isFinite(unexcusedCriterion.points) && unexcusedCriterion.points >= 0
+      ? unexcusedCriterion.points
+      : params.config.commonViolationPoints;
+
+  return {
+    eventType: 'common_violation',
+    severity: 'normal',
+    categoryId: 'cv_unexcused_absence',
+    categoryName: unexcusedCriterion.name || 'Vắng không phép',
+    configuredPoint: unitPts,
+    approvedPoint: unitPts * qty,
+    status: 'approved',
+    classificationNote: 'GVCN chuyển từ Vắng có phép sang Vắng không phép sau khi kiểm tra lại chuyên cần.',
+    adjustmentReason: params.reason.trim() || 'Chuyển sang Vắng không phép sau khi rà soát chuyên cần.',
+    approvedBy: params.actorEmail,
+    approvedByUid: params.actorUid,
+    approvedAtMs: now,
+    updatedAtMs: now,
+  };
+}
+
+/**
+ * Rà soát các bản ghi lịch sử bị lưu nhầm "Vắng có phép" thành vi phạm bị trừ điểm.
+ * Chỉ đề xuất danh sách để GVCN xác nhận — TUYỆT ĐỐI KHÔNG tự động sửa dữ liệu hoặc phá tuần đã chốt.
+ */
+export function scanLegacyExcusedAbsenceViolations(
+  records: FlexibleEmulationRecord[],
+  config: FlexibleEmulationConfig,
+  lockedWeekNumbers: Set<number> = new Set()
+): {
+  record: FlexibleEmulationRecord;
+  isLockedWeek: boolean;
+  suggestedAction: string;
+}[] {
+  const results: {
+    record: FlexibleEmulationRecord;
+    isLockedWeek: boolean;
+    suggestedAction: string;
+  }[] = [];
+
+  for (const rec of records) {
+    if (rec.eventType !== 'common_violation' && rec.eventType !== 'special_violation') continue;
+    if (rec.status === 'rejected' || rec.status === 'cancelled') continue;
+    const classified = classifySingleViolationText(
+      rec.originalContent || rec.categoryName || '',
+      config
+    );
+    if (classified.eventType === 'excused_absence') {
+      const wk = parseWeekNumber(rec.weekNumber || rec.weekId);
+      const isLockedWeek = lockedWeekNumbers.has(wk);
+      results.push({
+        record: rec,
+        isLockedWeek,
+        suggestedAction: isLockedWeek
+          ? 'Tuần đã chốt — cần GVCN mở khóa tuần (ghi rõ lý do) trước khi chuyển sang Vắng có phép (0 điểm).'
+          : 'Đề xuất chuyển sang Vắng có phép (0 điểm) để hoàn điểm và loại khỏi thống kê vi phạm.',
+      });
+    }
+  }
+
+  return results;
 }
 
 export function formatFlexiblePoint(value: number, maxDecimals = 2): string {
@@ -1344,8 +1866,223 @@ export function formatFlexiblePoint(value: number, maxDecimals = 2): string {
 }
 
 export function generateBatchIdempotencyKey(prefix = 'flex'): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+  const safePrefix = String(prefix || 'flex')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 24) || 'flex';
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')
+      : Math.random().toString(36).slice(2, 12);
+  return `${safePrefix}_${Date.now().toString(36)}_${rand}`.slice(0, 80);
+}
+
+const SAFE_FLEX_DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+const SAFE_FLEX_IDEMPOTENCY_REGEX = /^[a-zA-Z0-9_-]{4,80}$/;
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const ALLOWED_FLEX_EVENT_TYPES = new Set<FlexibleEmulationRecord['eventType']>([
+  'common_violation',
+  'special_violation',
+  'excused_absence',
+  'speaking',
+  'other_bonus',
+]);
+
+export interface FlexibleSubmissionItemInput {
+  eventType: FlexibleEmulationRecord['eventType'];
+  originalContent: string;
+  normalizedContent: string;
+  categoryId: string;
+  categoryName: string;
+  severity: 'normal' | 'special' | 'positive' | 'neutral';
+  quantity: number;
+  configuredPoint: number;
+  needsConfirmation: boolean;
+  classificationNote: string;
+  note: string;
+  source: 'team_leader_entry' | 'teacher_entry' | 'attendance_sync' | 'legacy_migration';
+  attendanceRefId: string;
+  needsReconciliation: boolean;
+}
+
+export interface FlexibleSubmissionPayload {
+  ownerUid: string;
+  workspaceId: string;
+  classId: string;
+  academicYearId: string;
+  studentId: string;
+  studentCode: string;
+  studentName: string;
+  teamId: number;
+  weekId: string;
+  weekNumber: number;
+  weekLabel: string;
+  eventDate: string;
+  subjectOrPeriod: string;
+  configVersion: number;
+  idempotencyKey: string;
+  items: FlexibleSubmissionItemInput[];
+}
+
+export interface FlexibleSubmissionValidationResult {
+  valid: boolean;
+  missingFields: string[];
+  errorMessage: string;
+}
+
+export function buildFlexibleSubmissionFingerprint(
+  draft: Omit<FlexibleSubmissionPayload, 'idempotencyKey'>
+): string {
+  const canonical = {
+    ownerUid: String(draft.ownerUid || '').trim(),
+    workspaceId: String(draft.workspaceId || '').trim(),
+    classId: String(draft.classId || '').trim(),
+    studentId: String(draft.studentId || '').trim(),
+    studentCode: String(draft.studentCode || '').trim(),
+    teamId: Number(draft.teamId) || 0,
+    weekNumber: Number(draft.weekNumber) || 0,
+    eventDate: String(draft.eventDate || '').trim(),
+    subjectOrPeriod: String(draft.subjectOrPeriod || '').trim(),
+    items: (draft.items || []).map((item) => ({
+      eventType: item.eventType,
+      originalContent: String(item.originalContent || '').trim(),
+      categoryId: String(item.categoryId || '').trim(),
+      severity: item.severity,
+      quantity: Number(item.quantity) || 1,
+      configuredPoint: item.eventType === 'excused_absence' ? 0 : Number(item.configuredPoint) || 0,
+      needsConfirmation: item.needsConfirmation === true,
+      note: String(item.note || '').trim(),
+      attendanceRefId: String(item.attendanceRefId || '').trim(),
+      needsReconciliation: item.needsReconciliation === true,
+    })),
+  };
+  return JSON.stringify(canonical);
+}
+
+export function resolveBatchIdempotencyKey(
+  pending: { fingerprint: string; key: string } | null,
+  fingerprint: string,
+  prefix = 'flex'
+): { fingerprint: string; key: string; reused: boolean } {
+  if (
+    pending &&
+    pending.fingerprint === fingerprint &&
+    SAFE_FLEX_IDEMPOTENCY_REGEX.test(pending.key)
+  ) {
+    return { fingerprint, key: pending.key, reused: true };
+  }
+  return {
+    fingerprint,
+    key: generateBatchIdempotencyKey(prefix),
+    reused: false,
+  };
+}
+
+export function validateFlexibleSubmissionPayload(
+  payload: Partial<FlexibleSubmissionPayload> | null | undefined
+): FlexibleSubmissionValidationResult {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      valid: false,
+      missingFields: ['payload'],
+      errorMessage: 'Dữ liệu phiếu ghi nhận không hợp lệ.',
+    };
+  }
+
+  const missingFields: string[] = [];
+  const errors: string[] = [];
+
+  const ownerUid = String(payload.ownerUid || '').trim();
+  if (!ownerUid || !SAFE_FLEX_DOC_ID_REGEX.test(ownerUid)) {
+    missingFields.push('ownerUid');
+    errors.push('Thiếu mã định danh Giáo viên chủ nhiệm (ownerUid).');
+  }
+
+  const workspaceId = String(payload.workspaceId || '').trim();
+  const classId = String(payload.classId || workspaceId).trim();
+  if (!workspaceId || !SAFE_FLEX_DOC_ID_REGEX.test(workspaceId) || !classId) {
+    missingFields.push('workspaceId');
+    errors.push('Thiếu hoặc sai mã không gian lớp học (workspaceId/classId).');
+  }
+
+  const studentCode = String(payload.studentCode || payload.studentId || '').trim();
+  const studentId = String(payload.studentId || studentCode).trim();
+  if (
+    !studentCode ||
+    !SAFE_FLEX_DOC_ID_REGEX.test(studentCode) ||
+    studentCode.length > 40 ||
+    !studentId ||
+    !SAFE_FLEX_DOC_ID_REGEX.test(studentId) ||
+    studentId.length > 60
+  ) {
+    missingFields.push('studentCode');
+    errors.push('Thiếu hoặc sai định dạng mã học sinh (studentCode/studentId).');
+  }
+
+  const studentName = String(payload.studentName || '').trim();
+  if (!studentName) {
+    missingFields.push('studentName');
+    errors.push('Thiếu họ và tên học sinh (studentName).');
+  }
+
+  const teamId = Number(payload.teamId);
+  if (!Number.isInteger(teamId) || teamId < 1 || teamId > 20) {
+    missingFields.push('teamId');
+    errors.push('Thiếu hoặc sai thông tin tổ thi đua (teamId phải là số nguyên từ 1 đến 20).');
+  }
+
+  const weekNumber = Number(payload.weekNumber);
+  if (!Number.isInteger(weekNumber) || weekNumber < 1 || weekNumber > 35) {
+    missingFields.push('weekNumber');
+    errors.push('Thiếu hoặc sai tuần thi đua (weekNumber phải từ 1 đến 35).');
+  }
+
+  const weekId = String(payload.weekId || '').trim();
+  if (!weekId) {
+    missingFields.push('weekId');
+    errors.push('Thiếu mã tuần thi đua (weekId).');
+  }
+
+  const eventDate = String(payload.eventDate || '').trim();
+  if (!ISO_DATE_ONLY_REGEX.test(eventDate)) {
+    missingFields.push('eventDate');
+    errors.push('Thiếu hoặc sai định dạng ngày ghi nhận (eventDate phải theo dạng YYYY-MM-DD).');
+  }
+
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  if (items.length === 0) {
+    missingFields.push('items');
+    errors.push('Chưa có mục ghi nhận thi đua nào trong danh sách (items).');
+  } else {
+    const validItemsCount = items.filter(
+      (it) =>
+        it &&
+        typeof it === 'object' &&
+        ALLOWED_FLEX_EVENT_TYPES.has(it.eventType) &&
+        String(it.originalContent || '').trim().length > 0
+    ).length;
+    if (validItemsCount === 0) {
+      missingFields.push('items.originalContent');
+      errors.push('Danh sách ghi nhận không có mục nào chứa nội dung gốc hợp lệ (originalContent).');
+    }
+  }
+
+  const idempotencyKey = String(payload.idempotencyKey || '').trim();
+  if (!SAFE_FLEX_IDEMPOTENCY_REGEX.test(idempotencyKey)) {
+    missingFields.push('idempotencyKey');
+    errors.push('Thiếu hoặc sai định dạng mã chống gửi trùng lặp (idempotencyKey).');
+  }
+
+  return {
+    valid: errors.length === 0,
+    missingFields,
+    errorMessage:
+      errors.length === 0
+        ? ''
+        : errors.length === 1
+          ? errors[0]
+          : `Phiếu ghi nhận chưa hợp lệ: ${errors.join(' ')}`,
+  };
 }
 
 export function getFlexibleEventTypeLabel(type: FlexibleEmulationRecord['eventType']): string {
@@ -1354,6 +2091,8 @@ export function getFlexibleEventTypeLabel(type: FlexibleEmulationRecord['eventTy
       return 'Vi phạm thông thường';
     case 'special_violation':
       return 'Vi phạm đặc biệt';
+    case 'excused_absence':
+      return 'Vắng có phép (không trừ điểm)';
     case 'speaking':
       return 'Phát biểu xây dựng bài';
     case 'other_bonus':

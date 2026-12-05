@@ -1186,7 +1186,7 @@ export function GeminiKeySetupPanel({
                 <span>
                   {keyStatus.connected
                     ? 'Vào không gian quản lý lớp'
-                    : 'Để sau — Vào quản lý lớp không cần AI'}
+                    : 'Bỏ qua và tiếp tục sử dụng (không cần AI)'}
                 </span>
                 <ArrowRight className="w-4 h-4" />
               </button>

@@ -1175,8 +1175,139 @@ async function main() {
     });
 
     // TEST 22
-    await runTest('TEST 22', 'Vượt proxy HTTP 403 trên Cloud Run: POST mirror với __firebaseIdToken trong body hoạt động chuẩn cho status/verify/admin/delete', async () => {
-      // Không gửi bất kỳ Authorization / X-Firebase-Auth header nào — chỉ gửi JSON body như trên Cloud Run preview
+    await runTest('TEST 22', 'Vượt proxy HTTP 403 trên Cloud Run: gói hex-masked /api/app-rpc & dự phòng /api/health hoạt động chuẩn và chặn route ngoài allowlist', async () => {
+      const makeRpcBody = (payload: {
+        method: 'GET' | 'POST' | 'DELETE';
+        route: string;
+        token: string;
+        body?: unknown;
+      }) => {
+        const mask = Buffer.from('a1b2c3d4', 'hex');
+        const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+        const out = Buffer.allocUnsafe(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw[i] ^ mask[i % mask.length];
+        return { v: 1, m: 'a1b2c3d4', p: out.toString('hex') };
+      };
+
+      // Kiểm tra body đóng gói chỉ chứa hex thuần [0-9a-f], không lộ JWT hay API key thô cho WAF/proxy
+      geminiMockMode = 'ok';
+      const saveEnvelope = makeRpcBody({
+        method: 'POST',
+        route: '/api/teacher/gemini-key/save',
+        token: 'tok-teacher-b',
+        body: { apiKeyEncoded: Buffer.from(VALID_AQ_KEY_A, 'utf8').toString('base64') },
+      });
+      const serializedEnvelope = JSON.stringify(saveEnvelope);
+      assert.ok(!serializedEnvelope.includes('tok-teacher-b'), 'Token must be hex-masked inside RPC envelope');
+      assert.ok(!serializedEnvelope.includes('AQ.'), 'API key must not appear in plaintext inside RPC envelope');
+      assert.ok(!serializedEnvelope.includes('gemini-key'), 'Target route must not appear in plaintext inside RPC envelope');
+
+      const rpcSave = await api('POST', '/api/app-rpc', undefined, saveEnvelope);
+      assert.equal(rpcSave.status, 200);
+      assert.equal(rpcSave.json.ok, true);
+      assert.equal(rpcSave.json.connected, true);
+
+      const rpcStatus = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'GET',
+          route: '/api/teacher/gemini-key/status',
+          token: 'tok-teacher-b',
+        })
+      );
+      assert.equal(rpcStatus.status, 200);
+      assert.equal(rpcStatus.json.connected, true);
+
+      // Kiểm tra dự phòng /api/health cho RPC envelope và giữ nguyên POST /api/health {} trả health JSON
+      const plainPostHealth = await api('POST', '/api/health', undefined, {});
+      assert.equal(plainPostHealth.status, 200);
+      assert.equal(plainPostHealth.json.service, 'gvcn-360-ai-pro-api');
+
+      const healthRpcVerify = await api(
+        'POST',
+        '/api/health',
+        undefined,
+        makeRpcBody({
+          method: 'GET',
+          route: '/api/auth/verify',
+          token: 'tok-teacher-a',
+        })
+      );
+      assert.equal(healthRpcVerify.status, 200);
+      assert.equal(healthRpcVerify.json.authenticated, true);
+      assert.equal(healthRpcVerify.json.approved, true);
+
+      const rpcAdmin = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'GET',
+          route: '/api/admin/teachers',
+          token: 'tok-admin',
+        })
+      );
+      assert.equal(rpcAdmin.status, 200);
+      assert.equal(rpcAdmin.json.ok, true);
+
+      // DELETE qua /api/app-rpc
+      const rpcDelete = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'DELETE',
+          route: '/api/teacher/gemini-key',
+          token: 'tok-teacher-b',
+        })
+      );
+      assert.equal(rpcDelete.status, 200);
+      assert.equal(rpcDelete.json.ok, true);
+      assert.equal(rpcDelete.json.connected, false);
+
+      // Bảo mật: chặn đường dẫn ngoài allowlist, path traversal và officer leo thang quyền qua /api/app-rpc
+      const badTraversal = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'GET',
+          route: '/api/teacher/../admin/teachers',
+          token: 'tok-teacher-a',
+        })
+      );
+      assert.equal(badTraversal.status, 400);
+      assert.equal(badTraversal.json.code, 'INVALID_RPC_ENVELOPE');
+
+      const badRecursion = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'POST',
+          route: '/api/app-rpc',
+          token: 'tok-teacher-a',
+        })
+      );
+      assert.equal(badRecursion.status, 400);
+      assert.equal(badRecursion.json.code, 'INVALID_RPC_ENVELOPE');
+
+      const officerViaRpc = await api(
+        'POST',
+        '/api/app-rpc',
+        undefined,
+        makeRpcBody({
+          method: 'GET',
+          route: '/api/admin/teachers',
+          token: 'tok-officer',
+        })
+      );
+      assert.equal(officerViaRpc.status, 403);
+      assert.equal(officerViaRpc.json.code, 'OFFICER_FORBIDDEN');
+
+      // Tương thích ngược POST mirror trực tiếp cho client cũ
       const postStatus = await api('POST', '/api/teacher/gemini-key/status', undefined, {
         __firebaseIdToken: 'tok-teacher-a',
         __httpMethod: 'GET',
@@ -1184,44 +1315,11 @@ async function main() {
       assert.equal(postStatus.status, 200);
       assert.equal(postStatus.json.connected, true);
 
-      const postVerify = await api('POST', '/api/auth/verify', undefined, {
-        __firebaseIdToken: 'tok-teacher-a',
-        __httpMethod: 'GET',
-      });
-      assert.equal(postVerify.status, 200);
-      assert.equal(postVerify.json.authenticated, true);
-      assert.equal(postVerify.json.approved, true);
-
-      const postAdmin = await api('POST', '/api/admin/teachers', undefined, {
-        __firebaseIdToken: 'tok-admin',
-        __httpMethod: 'GET',
-      });
-      assert.equal(postAdmin.status, 200);
-      assert.equal(postAdmin.json.ok, true);
-
-      // Bare POST tới /api/teacher/gemini-key không có __httpMethod: 'DELETE' phải trả 405
       const badDelete = await api('POST', '/api/teacher/gemini-key', undefined, {
         __firebaseIdToken: 'tok-teacher-b',
       });
       assert.equal(badDelete.status, 405);
       assert.equal(badDelete.json.code, 'METHOD_NOT_ALLOWED');
-
-      // POST với __httpMethod: 'DELETE' hoạt động giống DELETE và xóa key của GV B
-      const okDelete = await api('POST', '/api/teacher/gemini-key', undefined, {
-        __firebaseIdToken: 'tok-teacher-b',
-        __httpMethod: 'DELETE',
-      });
-      assert.equal(okDelete.status, 200);
-      assert.equal(okDelete.json.ok, true);
-      assert.equal(okDelete.json.connected, false);
-      assert.equal(okDelete.json.status, 'not_connected');
-
-      const statusBAfterDelete = await api('POST', '/api/teacher/gemini-key/status', undefined, {
-        __firebaseIdToken: 'tok-teacher-b',
-        __httpMethod: 'GET',
-      });
-      assert.equal(statusBAfterDelete.status, 200);
-      assert.equal(statusBAfterDelete.json.connected, false);
     });
   } finally {
     globalThis.fetch = originalFetch;

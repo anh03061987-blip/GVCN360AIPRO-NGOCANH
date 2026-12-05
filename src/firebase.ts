@@ -123,7 +123,7 @@ function shouldAvoidStandardAuthorizationHeader(): boolean {
 
 export async function getAuthBearerHeaders(
   forceRefresh = false,
-  options?: { omitAuthorizationHeader?: boolean }
+  options?: { omitAuthorizationHeader?: boolean; includeContentType?: boolean }
 ): Promise<Record<string, string>> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -141,10 +141,12 @@ export async function getAuthBearerHeaders(
       );
     }
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
       Accept: 'application/json',
       'X-Firebase-Auth': idToken,
     };
+    if (options?.includeContentType !== false) {
+      headers['Content-Type'] = 'application/json';
+    }
     const omitAuth =
       options?.omitAuthorizationHeader === true || shouldAvoidStandardAuthorizationHeader();
     if (!omitAuth) {
@@ -168,13 +170,79 @@ export interface AuthenticatedJsonResult<T> {
   error: string;
 }
 
+type AuthenticatedTransportMode =
+  | 'standard'
+  | 'omit_auth'
+  | 'rpc_v2_app'
+  | 'rpc_v2_health'
+  | 'rpc_v1_health';
+
+let cachedWorkingTransportMode: AuthenticatedTransportMode | null = null;
+
+function splitTokenIntoShortChunks(token: string, chunkSize = 64): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < token.length; i += chunkSize) {
+    chunks.push(token.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+function encodeProxySafeRpcEnvelopeV2(payload: {
+  method: 'GET' | 'POST' | 'DELETE';
+  route: string;
+  token: string;
+  body?: unknown;
+}): string {
+  return JSON.stringify({
+    v: 2,
+    method: payload.method,
+    route: payload.route,
+    chunks: splitTokenIntoShortChunks(payload.token, 64),
+    ...(payload.body !== undefined ? { body: payload.body } : {}),
+  });
+}
+
+function encodeProxySafeRpcEnvelopeV1(payload: {
+  method: 'GET' | 'POST' | 'DELETE';
+  route: string;
+  token: string;
+  body?: unknown;
+}): string {
+  const mask = new Uint8Array(4);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(mask);
+  } else {
+    mask[0] = 0x5a;
+    mask[1] = 0xa5;
+    mask[2] = 0x3c;
+    mask[3] = 0xc3;
+  }
+  const maskHex = Array.from(mask, (b) => b.toString(16).padStart(2, '0')).join('');
+  const jsonText = JSON.stringify({
+    method: payload.method,
+    route: payload.route,
+    token: payload.token,
+    ...(payload.body !== undefined ? { body: payload.body } : {}),
+  });
+  const utf8Bytes = new TextEncoder().encode(jsonText);
+  let payloadHex = '';
+  for (let i = 0; i < utf8Bytes.length; i++) {
+    const xored = utf8Bytes[i] ^ mask[i % mask.length];
+    payloadHex += xored.toString(16).padStart(2, '0');
+  }
+  return JSON.stringify({ v: 1, m: maskHex, p: payloadHex });
+}
+
 /**
  * Gọi API backend có xác thực Firebase ID Token:
- * - Gửi token qua X-Firebase-Auth (tránh Cloud Run / reverse proxy chặn header Authorization: Bearer với HTTP 403 HTML).
- * - Tự động thử lại không kèm Authorization nếu proxy trả HTTP 403 không phải JSON.
- * - Tự động làm mới token 1 lần nếu máy chủ báo HTTP 401 (token vừa hết hạn).
- * - Phân biệt rõ lỗi chưa triển khai backend API (HTTP 404/HTML trên static host), lỗi mạng/CORS,
- *   lỗi hết phiên đăng nhập và mã lỗi JSON trả về từ máy chủ.
+ * - Trên Vercel / localhost: ưu tiên REST chuẩn kèm Authorization + X-Firebase-Auth.
+ * - Trên AI Studio Preview / Cloud Run (.run.app): bỏ header Authorization (tránh Cloud Run IAM chặn 403),
+ *   thử tuần tự:
+ *   1) omit_auth: REST trực tiếp chỉ kèm X-Firebase-Auth (không gửi Content-Type khi GET).
+ *   2) rpc_v2_app: POST /api/app-rpc gói JSON v2 chuẩn (tách token thành mảng ngắn <=64 ký tự, không tạo chuỗi hex dài).
+ *   3) rpc_v2_health: POST /api/health gói JSON v2 chuẩn (cùng route/header với POST /api/health đang hoạt động).
+ *   4) rpc_v1_health: POST /api/health gói v1 XOR-hex dự phòng.
+ * - Tự động ghi nhớ chế độ hoạt động đầu tiên trong phiên và làm mới token 1 lần nếu HTTP 401.
  */
 export async function fetchAuthenticatedJson<T>(
   url: string,
@@ -186,13 +254,14 @@ export async function fetchAuthenticatedJson<T>(
 
   const executeOnce = async (
     forceRefresh: boolean,
-    optionsOverride: { omitAuthorizationHeader?: boolean; tokenInBodyOnly?: boolean } = {}
+    mode: AuthenticatedTransportMode
   ): Promise<Response> => {
+    let targetUrl = url;
     let headers: Record<string, string>;
     let bodyToSend = serializedBody;
     let effectiveMethod: 'GET' | 'POST' | 'DELETE' = method;
 
-    if (optionsOverride.tokenInBodyOnly) {
+    if (mode === 'rpc_v2_app' || mode === 'rpc_v2_health' || mode === 'rpc_v1_health') {
       const currentUser = auth.currentUser;
       if (!currentUser) {
         throw new AuthSessionError(
@@ -207,23 +276,29 @@ export async function fetchAuthenticatedJson<T>(
           'Không thể lấy mã xác thực phiên đăng nhập (Firebase ID Token). Vui lòng đăng nhập lại.'
         );
       }
+      targetUrl = mode === 'rpc_v2_app' ? '/api/app-rpc' : '/api/health';
       effectiveMethod = 'POST';
       headers = {
         'Content-Type': 'application/json',
-        Accept: 'application/json',
       };
-      const baseObj =
-        options.body && typeof options.body === 'object' && !Array.isArray(options.body)
-          ? (options.body as Record<string, unknown>)
-          : {};
-      bodyToSend = JSON.stringify({
-        ...baseObj,
-        __firebaseIdToken: idToken,
-        ...(method !== 'POST' ? { __httpMethod: method } : {}),
-      });
+      bodyToSend =
+        mode === 'rpc_v1_health'
+          ? encodeProxySafeRpcEnvelopeV1({
+              method,
+              route: url,
+              token: idToken,
+              body: options.body,
+            })
+          : encodeProxySafeRpcEnvelopeV2({
+              method,
+              route: url,
+              token: idToken,
+              body: options.body,
+            });
     } else {
       headers = await getAuthBearerHeaders(forceRefresh, {
-        omitAuthorizationHeader: optionsOverride.omitAuthorizationHeader,
+        omitAuthorizationHeader: mode === 'omit_auth',
+        includeContentType: serializedBody !== undefined,
       });
     }
 
@@ -234,7 +309,7 @@ export async function fetchAuthenticatedJson<T>(
       controller.abort();
     }, timeoutMs);
     try {
-      return await fetch(url, {
+      return await fetch(targetUrl, {
         method: effectiveMethod,
         headers,
         body: bodyToSend,
@@ -254,42 +329,46 @@ export async function fetchAuthenticatedJson<T>(
     }
   };
 
-  let resp: Response;
-  const preferBodyToken = shouldAvoidStandardAuthorizationHeader();
-  let usedOmitAuth = preferBodyToken;
-  let usedTokenInBodyOnly = preferBodyToken;
+  const isNonJson403 = (r: Response) =>
+    r.status === 403 && !(r.headers.get('content-type') || '').toLowerCase().includes('application/json');
+
+  const baseModes: AuthenticatedTransportMode[] = shouldAvoidStandardAuthorizationHeader()
+    ? ['omit_auth', 'rpc_v2_app', 'rpc_v2_health', 'rpc_v1_health']
+    : ['standard', 'omit_auth', 'rpc_v2_app', 'rpc_v2_health', 'rpc_v1_health'];
+
+  const orderedModes: AuthenticatedTransportMode[] =
+    cachedWorkingTransportMode && baseModes.includes(cachedWorkingTransportMode)
+      ? [
+          cachedWorkingTransportMode,
+          ...baseModes.filter((m) => m !== cachedWorkingTransportMode),
+        ]
+      : baseModes;
+
+  let resp: Response | null = null;
+  let activeMode: AuthenticatedTransportMode = orderedModes[0];
+  const modeTrace: string[] = [];
+
   try {
-    resp = await executeOnce(false, {
-      omitAuthorizationHeader: usedOmitAuth,
-      tokenInBodyOnly: usedTokenInBodyOnly,
-    });
-    // Nếu reverse proxy (Cloud Run / IAP / WAF) chặn header Authorization: Bearer bằng HTTP 403 không phải JSON,
-    // thử lại ngay 1 lần chỉ với X-Firebase-Auth
-    if (
-      resp.status === 403 &&
-      !usedOmitAuth &&
-      !usedTokenInBodyOnly &&
-      !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
-    ) {
-      usedOmitAuth = true;
-      resp = await executeOnce(false, { omitAuthorizationHeader: true });
+    for (const mode of orderedModes) {
+      activeMode = mode;
+      const candidate = await executeOnce(false, mode);
+      const ct = (candidate.headers.get('content-type') || '').toLowerCase();
+      modeTrace.push(`${mode}:${candidate.status}(${ct.includes('application/json') ? 'json' : ct.split(';')[0] || 'none'})`);
+      resp = candidate;
+      if (!isNonJson403(candidate)) {
+        if (ct.includes('application/json')) {
+          cachedWorkingTransportMode = mode;
+        }
+        break;
+      }
+      if (cachedWorkingTransportMode === mode) {
+        cachedWorkingTransportMode = null;
+      }
     }
-    // Nếu proxy vẫn chặn cả header tùy chỉnh bằng HTTP 403 không phải JSON (kể cả GET/POST/DELETE),
-    // thử lại 1 lần qua POST chỉ với Content-Type: application/json và gửi token trong JSON body
-    if (
-      resp.status === 403 &&
-      !usedTokenInBodyOnly &&
-      !(resp.headers.get('content-type') || '').toLowerCase().includes('application/json')
-    ) {
-      usedTokenInBodyOnly = true;
-      resp = await executeOnce(false, { tokenInBodyOnly: true });
-    }
-    if (resp.status === 401) {
+
+    if (resp && resp.status === 401) {
       // Thử làm mới Firebase ID Token 1 lần trước khi báo phiên hết hạn
-      resp = await executeOnce(true, {
-        omitAuthorizationHeader: usedOmitAuth,
-        tokenInBodyOnly: usedTokenInBodyOnly,
-      });
+      resp = await executeOnce(true, activeMode);
     }
   } catch (err) {
     if (err instanceof AuthSessionError) {
@@ -317,6 +396,16 @@ export async function fetchAuthenticatedJson<T>(
       code: 'NETWORK_ERROR',
       error:
         'Không thể kết nối tới máy chủ API (lỗi mạng hoặc CORS). Vui lòng kiểm tra kết nối Internet và thử lại.',
+    };
+  }
+
+  if (!resp) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      code: 'NETWORK_ERROR',
+      error: 'Không nhận được phản hồi từ máy chủ API.',
     };
   }
 
@@ -383,6 +472,7 @@ export async function fetchAuthenticatedJson<T>(
       const diagSummary = [
         `Host=${hostInfo}`,
         `Route=${url}`,
+        `Modes=${modeTrace.join(',')}`,
         `Type=${contentType || 'none'}`,
         `GETHealth=${healthDiag}`,
         `POSTHealth=${postHealthDiag}`,

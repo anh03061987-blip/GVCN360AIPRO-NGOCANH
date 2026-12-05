@@ -554,6 +554,7 @@ export type EmulationMethod = 'abc' | 'flexible_points';
 export type FlexibleEventType =
   | 'common_violation'
   | 'special_violation'
+  | 'excused_absence'
   | 'speaking'
   | 'other_bonus';
 
@@ -567,11 +568,25 @@ export type FlexibleRecordStatus =
 
 export type FlexibleRankingMode = 'average' | 'total';
 
+export type FlexibleRecordSource =
+  | 'team_leader_entry'
+  | 'teacher_entry'
+  | 'attendance_sync'
+  | 'legacy_migration';
+
 export interface FlexibleViolationCriterion {
   id: string;
   name: string;
   synonyms: string[];
   points: number;
+  active: boolean;
+}
+
+export interface FlexibleNeutralCriterion {
+  id: string;
+  name: string;
+  synonyms: string[];
+  points: 0;
   active: boolean;
 }
 
@@ -600,9 +615,11 @@ export interface FlexibleEmulationConfig {
   allowNegative: boolean;
   commonViolationRequiresApproval: boolean;
   speakingRequiresApproval: boolean;
+  excusedAbsenceRequiresApproval?: boolean;
   semester1EndWeek: number;
   commonViolations: FlexibleViolationCriterion[];
   specialViolations: FlexibleViolationCriterion[];
+  neutralCriteria?: FlexibleNeutralCriterion[];
   otherBonusCatalog: FlexibleBonusCriterion[];
 }
 
@@ -626,7 +643,7 @@ export interface FlexibleEmulationRecord {
   normalizedContent: string;
   categoryId: string;
   categoryName: string;
-  severity: 'normal' | 'special' | 'positive';
+  severity: 'normal' | 'special' | 'positive' | 'neutral';
   quantity: number;
   configuredPoint: number;
   approvedPoint: number;
@@ -643,6 +660,9 @@ export interface FlexibleEmulationRecord {
   approvedAtMs: number;
   adjustmentReason: string;
   note: string;
+  source?: FlexibleRecordSource;
+  attendanceRefId?: string;
+  needsReconciliation?: boolean;
   updatedAtMs: number;
 }
 
@@ -656,6 +676,8 @@ export interface FlexibleStudentWeekSummary {
   commonViolationCount: number;
   specialViolationCount: number;
   totalViolationCount: number;
+  excusedAbsenceCount: number;
+  unexcusedAbsenceCount: number;
   approvedDeductionPoints: number;
   speakingCount: number;
   approvedSpeakingPoints: number;
@@ -682,6 +704,8 @@ export interface FlexibleTeamWeekSummary {
   commonViolationCount: number;
   specialViolationCount: number;
   totalViolationCount: number;
+  excusedAbsenceCount: number;
+  unexcusedAbsenceCount: number;
   totalDeductionPoints: number;
   speakingCount: number;
   totalSpeakingPoints: number;
@@ -764,13 +788,17 @@ export interface ParsedViolationPreviewItem {
   tempId: string;
   originalContent: string;
   normalizedContent: string;
-  eventType: 'common_violation' | 'special_violation';
+  eventType: 'common_violation' | 'special_violation' | 'excused_absence';
+  severity: 'normal' | 'special' | 'neutral';
   categoryId: string;
   categoryName: string;
   configuredPoint: number;
   needsConfirmation: boolean;
   classificationNote: string;
   matchedKeywords: string[];
+  attendanceDuplicateStatus?: 'unique' | 'exact_duplicate' | 'needs_reconciliation';
+  attendanceDuplicateNote?: string;
+  attendanceRefId?: string;
 }
 
 export type StudentConductTimeFilterMode =

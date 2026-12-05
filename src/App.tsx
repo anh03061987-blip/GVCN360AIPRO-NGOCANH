@@ -79,9 +79,15 @@ import type {
   ClassConfig,
   ClassPlanRecord,
   EmulationAdjustmentLog,
+  EmulationMethod,
   EmulationRank,
   EmulationStandards,
   ErrorLogRecord,
+  FlexibleAuditLogRecord,
+  FlexibleEmulationConfig,
+  FlexibleEmulationRecord,
+  FlexibleTeamHistoryRecord,
+  FlexibleWeekSnapshot,
   Grade12Profile,
   KnowledgeTopic,
   OfficerAccountRecord,
@@ -144,6 +150,21 @@ import {
   TeamEmulationTab,
   TicketsTab,
 } from './components/tabs/EmulationTabs';
+import {
+  FlexibleConfigTab,
+  FlexibleModerationPanel,
+  FlexibleTeamEntryTab,
+  FlexibleTeamStandingsTab,
+  StudentFlexibleConductTab,
+} from './components/tabs/FlexibleEmulationTabs';
+import {
+  DEFAULT_NEUTRAL_CRITERIA,
+  buildAbsenceConversionPatch,
+  buildFlexibleWeekLockSnapshot,
+  buildWeekId,
+  createDefaultFlexibleEmulationConfig,
+  parseWeekNumber,
+} from './utils/flexibleEmulation';
 import { ModerationTab } from './components/tabs/ModerationTab';
 import {
   AiAnalysisTab,
@@ -390,6 +411,7 @@ export default function App() {
       allowed.add('attendance');
       allowed.add('emulation_standards');
       allowed.add('tickets');
+      allowed.add('flexible_entry');
     }
     if (hasTreasurer) {
       allowed.add('fund');
@@ -518,6 +540,17 @@ export default function App() {
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
   const [isDeletingAllStudents, setIsDeletingAllStudents] = useState(false);
   const [autoRankAEnabled, setAutoRankAEnabled] = useState(true);
+
+  // 6b. Phân hệ Thi đua Tích lũy Điểm Linh hoạt 360 (giữ nguyên song song bộ A/B/C)
+  const [flexibleConfig, setFlexibleConfig] = useState<FlexibleEmulationConfig>(() =>
+    createDefaultFlexibleEmulationConfig()
+  );
+  const [flexibleConfigHistory, setFlexibleConfigHistory] = useState<FlexibleEmulationConfig[]>([]);
+  const [flexibleRecords, setFlexibleRecords] = useState<FlexibleEmulationRecord[]>([]);
+  const [flexibleWeekSnapshots, setFlexibleWeekSnapshots] = useState<FlexibleWeekSnapshot[]>([]);
+  const [flexibleTeamHistory, setFlexibleTeamHistory] = useState<FlexibleTeamHistoryRecord[]>([]);
+  const [flexibleAuditLogs, setFlexibleAuditLogs] = useState<FlexibleAuditLogRecord[]>([]);
+  const [flexibleSelectedStudentId, setFlexibleSelectedStudentId] = useState<string>('');
 
   // 7. Ghi nhận & Trung tâm kiểm duyệt
   const [ticketForm, setTicketForm] = useState<{
@@ -1169,6 +1202,49 @@ export default function App() {
           (err) => handleFirestoreError(err, OperationType.GET, `${wsPath}/emulation_standards/rules`)
         )
       );
+    }
+
+    // 4b. Thi đua linh hoạt 360 (chỉ Tổ trưởng, khóa chặt phạm vi tổ được phân công)
+    if (roles.some((r) => r.startsWith('to_truong_')) && Number(officerMembership.assignedTeam) >= 1) {
+      const flexCfgRef = doc(db, 'users', tUid, 'workspaces', wsId, 'flexible_emulation_config', 'current');
+      unsubs.push(
+        onSnapshot(
+          flexCfgRef,
+          (snap) => {
+            if (snap.exists()) {
+              const raw = snap.data() as Partial<FlexibleEmulationConfig>;
+              setFlexibleConfig(
+                createDefaultFlexibleEmulationConfig({
+                  ...raw,
+                  neutralCriteria:
+                    raw.neutralCriteria && raw.neutralCriteria.length > 0
+                      ? raw.neutralCriteria
+                      : DEFAULT_NEUTRAL_CRITERIA,
+                })
+              );
+            }
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `${wsPath}/flexible_emulation_config/current`)
+        )
+      );
+
+      const flexRecCol = collection(db, 'users', tUid, 'workspaces', wsId, 'flexible_emulation_records');
+      unsubs.push(
+        onSnapshot(
+          query(flexRecCol, where('teamId', '==', Number(officerMembership.assignedTeam))),
+          (snap) => {
+            const list = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<FlexibleEmulationRecord, 'id'>),
+            }));
+            list.sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+            setFlexibleRecords(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_records`)
+        )
+      );
+    } else {
+      setFlexibleRecords([]);
     }
 
     // 5. Phiếu đề xuất theo đúng phạm vi vai trò (hợp nhất khi kiêm nhiệm 2 vai trò)
@@ -2181,6 +2257,133 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/parent_messages`)
     );
 
+    // 14. Phân hệ Thi đua Tích lũy Điểm Linh hoạt 360 (5 collections)
+    const flexCfgColRef = collection(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_config'
+    );
+    const unsubFlexConfig = onSnapshot(
+      flexCfgColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FlexibleEmulationConfig, 'id'>),
+        }));
+        const currentDoc = list.find((item) => item.id === 'current');
+        if (currentDoc) {
+          setFlexibleConfig(
+            createDefaultFlexibleEmulationConfig({
+              ...currentDoc,
+              neutralCriteria:
+                currentDoc.neutralCriteria && currentDoc.neutralCriteria.length > 0
+                  ? currentDoc.neutralCriteria
+                  : DEFAULT_NEUTRAL_CRITERIA,
+            })
+          );
+        } else {
+          setFlexibleConfig(
+            createDefaultFlexibleEmulationConfig({
+              ownerUid: user.uid,
+              workspaceId: classWorkspaceId,
+            })
+          );
+        }
+        const history = list
+          .filter((item) => item.id !== 'current')
+          .sort((a, b) => (b.version || 0) - (a.version || 0));
+        setFlexibleConfigHistory(history);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_config`)
+    );
+
+    const flexRecColRef = collection(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_records'
+    );
+    const unsubFlexRecords = onSnapshot(
+      flexRecColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FlexibleEmulationRecord, 'id'>),
+        }));
+        list.sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+        setFlexibleRecords(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_records`)
+    );
+
+    const flexWeeksColRef = collection(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_weeks'
+    );
+    const unsubFlexWeeks = onSnapshot(
+      flexWeeksColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FlexibleWeekSnapshot, 'id'>),
+        }));
+        list.sort((a, b) => (a.weekNumber || 0) - (b.weekNumber || 0));
+        setFlexibleWeekSnapshots(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_weeks`)
+    );
+
+    const flexTeamHistColRef = collection(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_team_history'
+    );
+    const unsubFlexTeamHistory = onSnapshot(
+      flexTeamHistColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FlexibleTeamHistoryRecord, 'id'>),
+        }));
+        list.sort((a, b) => (a.effectiveWeek || 1) - (b.effectiveWeek || 1) || (a.timestampMs || 0) - (b.timestampMs || 0));
+        setFlexibleTeamHistory(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_team_history`)
+    );
+
+    const flexAuditColRef = collection(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_audit_logs'
+    );
+    const unsubFlexAudit = onSnapshot(
+      flexAuditColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FlexibleAuditLogRecord, 'id'>),
+        }));
+        list.sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
+        setFlexibleAuditLogs(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_audit_logs`)
+    );
+
     return () => {
       unsubStudents();
       unsubTickets();
@@ -2205,6 +2408,11 @@ export default function App() {
       unsubPedObs();
       unsubRcComments();
       unsubParentMsgs();
+      unsubFlexConfig();
+      unsubFlexRecords();
+      unsubFlexWeeks();
+      unsubFlexTeamHistory();
+      unsubFlexAudit();
     };
   }, [
     user,
@@ -2402,13 +2610,16 @@ export default function App() {
       const existingSt = await getDoc(stRef);
 
       if (existingSt.exists()) {
-        const oldRoles = getStudentRoles(existingSt.data() as StudentRecord);
+        const prevData = existingSt.data() as StudentRecord;
+        const oldRoles = getStudentRoles(prevData);
+        const oldTeam = Number(prevData.team) || 0;
+        const nextTeam = Number(studentForm.team) || 0;
         await updateDoc(stRef, {
           moetCode: cleanMoet || (/^\d{10}$/.test(cleanCode) ? cleanCode : ''),
           fullName: studentForm.fullName.trim(),
           gender: studentForm.gender,
           dob: normalizedDob,
-          team: Number(studentForm.team),
+          team: nextTeam,
           role: roleFields.role,
           secondRole: roleFields.secondRole,
           roles: roleFields.roles,
@@ -2416,6 +2627,27 @@ export default function App() {
           meritPoints: editingStudent?.meritPoints ?? 100,
           updatedAt: serverTimestamp(),
         });
+        if (oldTeam !== nextTeam && oldTeam > 0 && nextTeam > 0) {
+          const histId = `th_${Date.now().toString(36)}_${cleanCode}`.slice(0, 120);
+          const effWeek = parseWeekNumber(selectedEmulationWeek || 1);
+          await setDoc(
+            doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_team_history', histId),
+            {
+              ownerUid: user.uid,
+              workspaceId: classWorkspaceId,
+              studentId: cleanCode,
+              studentCode: cleanCode,
+              studentName: studentForm.fullName.trim(),
+              fromTeam: oldTeam,
+              toTeam: nextTeam,
+              effectiveWeek: effWeek,
+              effectiveDate: new Date().toISOString().split('T')[0],
+              changedBy: user.email || classConfig.teacherName || 'GVCN',
+              timestampMs: Date.now(),
+              createdAt: serverTimestamp(),
+            }
+          ).catch(() => {});
+        }
         if (!areRoleListsEqual(oldRoles, roleFields.roles)) {
           await appendPermissionAuditLog({
             action: 'Cập nhật chức vụ học sinh',
@@ -4338,6 +4570,555 @@ export default function App() {
       throw err instanceof Error ? err : new Error(msg);
     } finally {
       setIsApplyingRosterOrder(false);
+    }
+  };
+
+  // ============================================================================
+  // PHÂN HỆ THI ĐUA TÍCH LŨY ĐIỂM LINH HOẠT 360 — HANDLERS
+  // ============================================================================
+  const appendFlexibleAuditLog = async (params: {
+    action: string;
+    targetType: 'record' | 'config' | 'week' | 'team_transfer';
+    targetId: string;
+    studentId?: string;
+    weekId?: string;
+    summary: string;
+    reason?: string;
+    before?: unknown;
+    after?: unknown;
+  }) => {
+    if (!user || isRealOfficer) return;
+    const logId = `flog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowMs = Date.now();
+    await setDoc(
+      doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_audit_logs', logId),
+      {
+        ownerUid: user.uid,
+        workspaceId: classWorkspaceId,
+        action: params.action.slice(0, 120),
+        targetType: params.targetType,
+        targetId: params.targetId.slice(0, 128),
+        studentId: String(params.studentId || '').slice(0, 60),
+        weekId: String(params.weekId || '').slice(0, 40),
+        summary: params.summary.slice(0, 600),
+        reason: String(params.reason || '').slice(0, 600),
+        beforeJson: JSON.stringify(params.before ?? {}).slice(0, 3000),
+        afterJson: JSON.stringify(params.after ?? {}).slice(0, 3000),
+        actorUid: user.uid,
+        actorEmail: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+        timestampMs: nowMs,
+        createdAt: serverTimestamp(),
+      }
+    ).catch((err) =>
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_audit_logs/${logId}`
+      )
+    );
+  };
+
+  const isFlexibleWeekLocked = (weekNumber: number): boolean => {
+    const wk = parseWeekNumber(weekNumber);
+    return flexibleWeekSnapshots.some(
+      (s) => parseWeekNumber(s.weekNumber || s.id) === wk && s.status === 'locked'
+    );
+  };
+
+  const handleSaveFlexibleConfig = async (nextConfig: FlexibleEmulationConfig, reason: string) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') {
+      showToast('Chỉ GVCN mới được phép cập nhật quy chế thi đua.', 'error');
+      return;
+    }
+    const nextVersion = Math.max(1, (flexibleConfig.version || 0) + 1);
+    const nowMs = Date.now();
+    const cleanPayload = {
+      ownerUid: user.uid,
+      workspaceId: classWorkspaceId,
+      emulationMethod: nextConfig.emulationMethod,
+      version: nextVersion,
+      effectiveFromWeek: parseWeekNumber(nextConfig.effectiveFromWeek || 1),
+      effectiveDate: String(nextConfig.effectiveDate || new Date().toISOString().split('T')[0]).slice(0, 30),
+      updatedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+      updatedAtMs: nowMs,
+      basePoints: Math.max(0, Number(nextConfig.basePoints) || 0),
+      commonViolationPoints: Math.max(0, Number(nextConfig.commonViolationPoints) || 0),
+      speakingPoints: Math.max(0, Number(nextConfig.speakingPoints) || 0),
+      rankingMode: nextConfig.rankingMode === 'total' ? 'total' : 'average',
+      allowExceedBase: Boolean(nextConfig.allowExceedBase),
+      allowNegative: Boolean(nextConfig.allowNegative),
+      commonViolationRequiresApproval: Boolean(nextConfig.commonViolationRequiresApproval),
+      speakingRequiresApproval: Boolean(nextConfig.speakingRequiresApproval),
+      excusedAbsenceRequiresApproval: nextConfig.excusedAbsenceRequiresApproval !== false,
+      semester1EndWeek: Math.max(1, Math.min(34, Number(nextConfig.semester1EndWeek) || 18)),
+      commonViolations: (nextConfig.commonViolations || []).slice(0, 60),
+      specialViolations: (nextConfig.specialViolations || []).slice(0, 60),
+      neutralCriteria: (
+        nextConfig.neutralCriteria && nextConfig.neutralCriteria.length > 0
+          ? nextConfig.neutralCriteria
+          : DEFAULT_NEUTRAL_CRITERIA
+      )
+        .slice(0, 20)
+        .map((n) => ({ ...n, points: 0 as const })),
+      otherBonusCatalog: (nextConfig.otherBonusCatalog || []).slice(0, 40),
+    };
+
+    try {
+      const currentRef = doc(
+        db,
+        'users',
+        user.uid,
+        'workspaces',
+        classWorkspaceId,
+        'flexible_emulation_config',
+        'current'
+      );
+      const existingCurrent = await getDoc(currentRef);
+      if (existingCurrent.exists()) {
+        await updateDoc(currentRef, {
+          ...cleanPayload,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(currentRef, {
+          ...cleanPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const versionRef = doc(
+        db,
+        'users',
+        user.uid,
+        'workspaces',
+        classWorkspaceId,
+        'flexible_emulation_config',
+        `v_${nextVersion}`
+      );
+      await setDoc(versionRef, {
+        ...cleanPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await appendFlexibleAuditLog({
+        action: 'Cập nhật quy chế Thi đua linh hoạt 360',
+        targetType: 'config',
+        targetId: `v_${nextVersion}`,
+        weekId: buildWeekId(cleanPayload.effectiveFromWeek),
+        summary: `Lưu quy chế v${nextVersion} (Điểm nền ${cleanPayload.basePoints}đ, VP thường -${cleanPayload.commonViolationPoints}đ, Phát biểu +${cleanPayload.speakingPoints}đ, áp dụng từ Tuần ${cleanPayload.effectiveFromWeek}).`,
+        reason,
+        before: { version: flexibleConfig.version, emulationMethod: flexibleConfig.emulationMethod },
+        after: { version: nextVersion, emulationMethod: cleanPayload.emulationMethod },
+      });
+
+      showToast(`Đã lưu quy chế Thi đua linh hoạt 360 phiên bản v${nextVersion}!`);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_config/current`
+      );
+    }
+  };
+
+  const handleSwitchEmulationMethod = async (method: EmulationMethod) => {
+    if (method === flexibleConfig.emulationMethod) return;
+    await handleSaveFlexibleConfig(
+      { ...flexibleConfig, emulationMethod: method },
+      `Chuyển phương thức thi đua sang ${method === 'flexible_points' ? 'Thi đua linh hoạt 360' : 'Thi đua xếp loại A, B, C'} (bảo toàn 100% dữ liệu cũ).`
+    );
+  };
+
+  const handleApproveFlexibleRecord = async (
+    record: FlexibleEmulationRecord,
+    approvedPoint: number,
+    note?: string
+  ) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (isFlexibleWeekLocked(record.weekNumber)) {
+      showToast(`Tuần ${record.weekNumber} đã chốt điểm. Hãy mở khóa tuần (ghi rõ lý do) trước khi duyệt điều chỉnh.`, 'error');
+      return;
+    }
+    const nowMs = Date.now();
+    const isExcused = record.eventType === 'excused_absence';
+    const finalPoint = isExcused ? 0 : Math.max(0, Number(approvedPoint) || 0);
+    const recRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_records',
+      record.id
+    );
+    try {
+      await updateDoc(recRef, {
+        status: 'approved',
+        configuredPoint: isExcused ? 0 : record.configuredPoint,
+        approvedPoint: finalPoint,
+        severity: isExcused ? 'neutral' : record.severity,
+        approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+        approvedByUid: user.uid,
+        approvedAtMs: nowMs,
+        adjustmentReason: (note || record.adjustmentReason || '').slice(0, 600),
+        updatedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+      await appendFlexibleAuditLog({
+        action: isExcused ? 'Xác nhận Vắng có phép (0đ)' : 'Phê duyệt ghi nhận thi đua',
+        targetType: 'record',
+        targetId: record.id,
+        studentId: record.studentId,
+        weekId: record.weekId,
+        summary: `${record.studentName} (${record.weekLabel}): ${record.originalContent} (${isExcused ? '0đ' : `${finalPoint}đ`}).`,
+        reason: note || '',
+        before: { status: record.status, approvedPoint: record.approvedPoint },
+        after: { status: 'approved', approvedPoint: finalPoint },
+      });
+      showToast(
+        isExcused
+          ? `Đã xác nhận Vắng có phép (0 điểm) cho ${record.studentName}.`
+          : `Đã phê duyệt ghi nhận cho ${record.studentName}.`
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
+      );
+    }
+  };
+
+  const handleBulkApproveCommonFlexible = async (targetRecords: FlexibleEmulationRecord[]) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    let okCount = 0;
+    let skippedLocked = 0;
+    for (const rec of targetRecords) {
+      if (isFlexibleWeekLocked(rec.weekNumber)) {
+        skippedLocked += 1;
+        continue;
+      }
+      const pts = Math.max(0, Number(rec.configuredPoint) * Math.max(1, Number(rec.quantity) || 1));
+      await handleApproveFlexibleRecord(rec, pts, 'Duyệt hàng loạt lỗi thông thường hợp lệ.');
+      okCount += 1;
+    }
+    if (skippedLocked > 0) {
+      showToast(`Đã duyệt ${okCount} bản ghi; bỏ qua ${skippedLocked} bản ghi thuộc tuần đã chốt.`, 'error');
+    } else if (okCount > 0) {
+      showToast(`Đã duyệt hàng loạt ${okCount} lỗi thông thường hợp lệ.`);
+    }
+  };
+
+  const handleDecideFlexibleRecord = async (
+    record: FlexibleEmulationRecord,
+    decision: 'needs_revision' | 'rejected',
+    reason: string
+  ) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (isFlexibleWeekLocked(record.weekNumber)) {
+      showToast(`Tuần ${record.weekNumber} đã chốt điểm. Không thể thay đổi khi chưa mở khóa tuần.`, 'error');
+      return;
+    }
+    const nowMs = Date.now();
+    const recRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_records',
+      record.id
+    );
+    try {
+      await updateDoc(recRef, {
+        status: decision,
+        approvedPoint: 0,
+        adjustmentReason: reason.slice(0, 600),
+        updatedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+      await appendFlexibleAuditLog({
+        action: decision === 'needs_revision' ? 'Trả lại chỉnh sửa' : 'Từ chối ghi nhận',
+        targetType: 'record',
+        targetId: record.id,
+        studentId: record.studentId,
+        weekId: record.weekId,
+        summary: `${record.studentName}: ${record.originalContent}`,
+        reason,
+        before: { status: record.status },
+        after: { status: decision },
+      });
+      showToast(
+        decision === 'needs_revision'
+          ? `Đã trả lại bản ghi của ${record.studentName} cho Tổ trưởng chỉnh sửa.`
+          : `Đã từ chối bản ghi của ${record.studentName}.`
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
+      );
+    }
+  };
+
+  const handleConvertFlexibleAbsence = async (
+    record: FlexibleEmulationRecord,
+    targetType: 'excused_absence' | 'unexcused_absence',
+    reason: string
+  ) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (isFlexibleWeekLocked(record.weekNumber)) {
+      showToast(`Tuần ${record.weekNumber} đã chốt điểm. Hãy mở khóa tuần (ghi rõ lý do) trước khi chuyển đổi trạng thái nghỉ học.`, 'error');
+      return;
+    }
+    const patch = buildAbsenceConversionPatch({
+      record,
+      targetType,
+      reason,
+      config: flexibleConfig,
+      actorEmail: user.email || classConfig.teacherName || 'GVCN',
+      actorUid: user.uid,
+    });
+    const recRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_records',
+      record.id
+    );
+    try {
+      await updateDoc(recRef, {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      await appendFlexibleAuditLog({
+        action:
+          targetType === 'excused_absence'
+            ? 'Chuyển Vắng không phép → Vắng có phép (0đ)'
+            : 'Chuyển Vắng có phép → Vắng không phép',
+        targetType: 'record',
+        targetId: record.id,
+        studentId: record.studentId,
+        weekId: record.weekId,
+        summary: `${record.studentName} (${record.eventDate}): "${record.originalContent}"`,
+        reason,
+        before: {
+          eventType: record.eventType,
+          categoryId: record.categoryId,
+          approvedPoint: record.approvedPoint,
+        },
+        after: {
+          eventType: patch.eventType,
+          categoryId: patch.categoryId,
+          approvedPoint: patch.approvedPoint,
+        },
+      });
+      showToast(
+        targetType === 'excused_absence'
+          ? `Đã chuyển sang Vắng có phép (0đ, hoàn điểm trừ) cho ${record.studentName}.`
+          : `Đã chuyển sang Vắng không phép (-${patch.approvedPoint}đ) cho ${record.studentName}.`
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
+      );
+    }
+  };
+
+  const handleReclassifyFlexibleRecord = async (
+    record: FlexibleEmulationRecord,
+    nextType: 'common_violation' | 'special_violation' | 'excused_absence',
+    reason: string
+  ) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (nextType === 'excused_absence') {
+      await handleConvertFlexibleAbsence(record, 'excused_absence', reason);
+      return;
+    }
+    if (isFlexibleWeekLocked(record.weekNumber)) {
+      showToast(`Tuần ${record.weekNumber} đã chốt điểm.`, 'error');
+      return;
+    }
+    const nowMs = Date.now();
+    const pts =
+      nextType === 'special_violation'
+        ? Number(flexibleConfig.specialViolations[0]?.points) || 50
+        : Number(flexibleConfig.commonViolationPoints) || 10;
+    const recRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_records',
+      record.id
+    );
+    try {
+      await updateDoc(recRef, {
+        eventType: nextType,
+        severity: nextType === 'special_violation' ? 'special' : 'normal',
+        configuredPoint: pts,
+        approvedPoint: pts * Math.max(1, Number(record.quantity) || 1),
+        status: 'approved',
+        approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+        approvedByUid: user.uid,
+        approvedAtMs: nowMs,
+        adjustmentReason: reason.slice(0, 600),
+        updatedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+      await appendFlexibleAuditLog({
+        action: 'Phân loại lại & Phê duyệt bản ghi cần xác minh',
+        targetType: 'record',
+        targetId: record.id,
+        studentId: record.studentId,
+        weekId: record.weekId,
+        summary: `${record.studentName}: "${record.originalContent}" → ${nextType} (-${pts}đ).`,
+        reason,
+        before: { eventType: record.eventType, status: record.status },
+        after: { eventType: nextType, status: 'approved', approvedPoint: pts },
+      });
+      showToast(`Đã xác minh và phê duyệt bản ghi cho ${record.studentName}.`);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
+      );
+    }
+  };
+
+  const handleCancelOwnFlexibleRecord = async (record: FlexibleEmulationRecord) => {
+    if (!user) return;
+    const targetOwnerUid = isRealOfficer && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = isRealOfficer && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    const recRef = doc(
+      db,
+      'users',
+      targetOwnerUid,
+      'workspaces',
+      targetWsId,
+      'flexible_emulation_records',
+      record.id
+    );
+    try {
+      await updateDoc(recRef, {
+        status: 'cancelled',
+        updatedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(`Đã hủy bản ghi "${record.originalContent}".`);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${targetOwnerUid}/workspaces/${targetWsId}/flexible_emulation_records/${record.id}`
+      );
+    }
+  };
+
+  const handleLockFlexibleWeek = async (weekNumber: number) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    const wk = parseWeekNumber(weekNumber);
+    const snapshot = buildFlexibleWeekLockSnapshot({
+      ownerUid: user.uid,
+      workspaceId: classWorkspaceId,
+      weekNumber: wk,
+      students,
+      records: flexibleRecords,
+      config: flexibleConfig,
+      teamHistory: flexibleTeamHistory,
+      lockedBy: user.email || classConfig.teacherName || 'GVCN',
+    });
+    const { id: docId, ...payloadWithoutId } = snapshot;
+    const weekRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_weeks',
+      docId
+    );
+    try {
+      const existingSnap = await getDoc(weekRef);
+      if (existingSnap.exists()) {
+        await updateDoc(weekRef, {
+          ...payloadWithoutId,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(weekRef, {
+          ...payloadWithoutId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await appendFlexibleAuditLog({
+        action: 'Chốt điểm Thi đua Linh hoạt Tuần',
+        targetType: 'week',
+        targetId: docId,
+        weekId: docId,
+        summary: `Chốt bảng xếp hạng ${snapshot.weekLabel} (quy chế v${snapshot.configVersion}).`,
+        after: { status: 'locked', teamCount: snapshot.teamStats.length },
+      });
+      showToast(`Đã chốt điểm bất biến cho Tuần ${wk}!`);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_weeks/${docId}`
+      );
+    }
+  };
+
+  const handleReopenFlexibleWeek = async (weekNumber: number, reason: string) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    const wk = parseWeekNumber(weekNumber);
+    const docId = buildWeekId(wk);
+    const nowMs = Date.now();
+    const weekRef = doc(
+      db,
+      'users',
+      user.uid,
+      'workspaces',
+      classWorkspaceId,
+      'flexible_emulation_weeks',
+      docId
+    );
+    try {
+      await updateDoc(weekRef, {
+        status: 'reopened',
+        reopenReason: reason.slice(0, 600),
+        reopenedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+        reopenedAtMs: nowMs,
+        updatedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+      await appendFlexibleAuditLog({
+        action: 'Mở khóa Tuần Thi đua Linh hoạt',
+        targetType: 'week',
+        targetId: docId,
+        weekId: docId,
+        summary: `Mở khóa Tuần ${wk} để điều chỉnh dữ liệu.`,
+        reason,
+        before: { status: 'locked' },
+        after: { status: 'reopened' },
+      });
+      showToast(`Đã mở khóa Tuần ${wk} (đã ghi nhật ký kiểm duyệt).`);
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_weeks/${docId}`
+      );
     }
   };
 
@@ -7040,11 +7821,25 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     { id: 'attendance', label: 'Điểm danh hằng ngày', icon: ClipboardCheck, group: 'Quán xuyến lớp học' },
     { id: 'emulation_standards', label: '1. Tiêu chuẩn thi đua', icon: ListChecks, group: 'Thi đua & Kiểm duyệt' },
     { id: 'tickets', label: '2. Báo cáo và đề xuất', icon: FilePlus2, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'moderation', label: '3. Trung tâm kiểm duyệt', icon: CheckCircle2, badge: stats.pendingCount, group: 'Thi đua & Kiểm duyệt' },
+    {
+      id: 'moderation',
+      label: '3. Trung tâm kiểm duyệt',
+      icon: CheckCircle2,
+      badge:
+        stats.pendingCount +
+        flexibleRecords.filter(
+          (r) => r.status === 'pending' || r.status === 'needs_confirmation' || r.status === 'needs_revision'
+        ).length,
+      group: 'Thi đua & Kiểm duyệt',
+    },
     { id: 'discipline', label: '4. Thi đua cá nhân A/B/C', icon: Award, group: 'Thi đua & Kiểm duyệt' },
     { id: 'team_emulation', label: '5. Thi đua 4 tổ', icon: Trophy, group: 'Thi đua & Kiểm duyệt' },
     { id: 'semester_emulation', label: '6. Tổng hợp học kỳ', icon: Scale, group: 'Thi đua & Kiểm duyệt' },
     { id: 'emulation_history', label: '7. Lịch sử điều chỉnh', icon: History, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'flexible_config', label: 'Cấu hình Thi đua 360', icon: Settings, group: 'Thi đua Linh hoạt 360' },
+    { id: 'flexible_entry', label: 'Ghi nhận Thi đua Tổ', icon: ClipboardCheck, group: 'Thi đua Linh hoạt 360' },
+    { id: 'flexible_standings', label: 'Bảng xếp hạng 4 Tổ (360)', icon: Trophy, group: 'Thi đua Linh hoạt 360' },
+    { id: 'flexible_student_profile', label: 'Hồ sơ Rèn luyện 360', icon: UserCircle, group: 'Thi đua Linh hoạt 360' },
     { id: 'fund', label: 'Sổ quỹ lớp', icon: DollarSign, group: 'Thi đua & Kiểm duyệt' },
     { id: 'plans', label: 'Kế hoạch & Chi đoàn', icon: Calendar, group: 'Thi đua & Kiểm duyệt' },
     { id: 'my_subject', label: `Môn tôi dạy (${classConfig.subject})`, icon: BookOpen, group: 'Công cụ giáo viên' },
@@ -7604,27 +8399,110 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
           )}
 
           {!isRealOfficer && activeTab === 'moderation' && (
-            <ModerationTab
-              activeRoleId={activeRoleId}
-              currentRole={currentRole}
+            <div className="space-y-8">
+              <ModerationTab
+                activeRoleId={activeRoleId}
+                currentRole={currentRole}
+                classConfig={classConfig}
+                tickets={tickets}
+                filteredModerationTickets={filteredModerationTickets}
+                eligibleFilteredTickets={eligibleFilteredTickets}
+                pendingCount={stats.pendingCount}
+                modFilterStatus={modFilterStatus}
+                setModFilterStatus={setModFilterStatus}
+                modFilterType={modFilterType}
+                setModFilterType={setModFilterType}
+                selectedTicketIds={selectedTicketIds}
+                setSelectedTicketIds={setSelectedTicketIds}
+                batchApprovalReport={batchApprovalReport}
+                setBatchApprovalReport={setBatchApprovalReport}
+                processingTicketId={processingTicketId}
+                auditLogs={auditLogs}
+                evaluateTicketBatchEligibility={evaluateTicketBatchEligibility}
+                onOpenBatchConfirmModal={handleOpenBatchConfirmModal}
+                onModerateTicket={handleModerateTicket}
+              />
+              <FlexibleModerationPanel
+                records={flexibleRecords}
+                config={flexibleConfig}
+                auditLogs={flexibleAuditLogs}
+                isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+                onApproveRecord={handleApproveFlexibleRecord}
+                onBulkApproveCommon={handleBulkApproveCommonFlexible}
+                onUpdateRecordDecision={handleDecideFlexibleRecord}
+                onConvertAbsence={handleConvertFlexibleAbsence}
+                onReclassifyRecord={handleReclassifyFlexibleRecord}
+                onToast={showToast}
+              />
+            </div>
+          )}
+
+          {!isRealOfficer && activeTab === 'flexible_config' && (
+            <FlexibleConfigTab
+              config={flexibleConfig}
+              configHistory={flexibleConfigHistory}
+              records={flexibleRecords}
+              weekSnapshots={flexibleWeekSnapshots}
               classConfig={classConfig}
-              tickets={tickets}
-              filteredModerationTickets={filteredModerationTickets}
-              eligibleFilteredTickets={eligibleFilteredTickets}
-              pendingCount={stats.pendingCount}
-              modFilterStatus={modFilterStatus}
-              setModFilterStatus={setModFilterStatus}
-              modFilterType={modFilterType}
-              setModFilterType={setModFilterType}
-              selectedTicketIds={selectedTicketIds}
-              setSelectedTicketIds={setSelectedTicketIds}
-              batchApprovalReport={batchApprovalReport}
-              setBatchApprovalReport={setBatchApprovalReport}
-              processingTicketId={processingTicketId}
-              auditLogs={auditLogs}
-              evaluateTicketBatchEligibility={evaluateTicketBatchEligibility}
-              onOpenBatchConfirmModal={handleOpenBatchConfirmModal}
-              onModerateTicket={handleModerateTicket}
+              isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+              onSaveConfig={handleSaveFlexibleConfig}
+              onSwitchMethod={handleSwitchEmulationMethod}
+              onConvertLegacyExcusedRecord={(rec, reason) =>
+                handleConvertFlexibleAbsence(rec, 'excused_absence', reason)
+              }
+              onToast={showToast}
+            />
+          )}
+
+          {(!officerAllowedTabs || officerAllowedTabs.has('flexible_entry')) &&
+            activeTab === 'flexible_entry' && (
+              <FlexibleTeamEntryTab
+                students={students}
+                config={flexibleConfig}
+                records={flexibleRecords}
+                attendanceRecords={attendanceRecords}
+                classConfig={classConfig}
+                ownerUid={isRealOfficer && officerMembership ? officerMembership.teacherUid : user.uid}
+                workspaceId={isRealOfficer && officerMembership ? officerMembership.workspaceId : classWorkspaceId}
+                isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+                assignedTeam={isRealOfficer && officerMembership ? Number(officerMembership.assignedTeam) || 1 : null}
+                currentWeekNumber={parseWeekNumber(selectedEmulationWeek || 1)}
+                onCancelOwnRecord={handleCancelOwnFlexibleRecord}
+                onToast={showToast}
+              />
+            )}
+
+          {!isRealOfficer && activeTab === 'flexible_standings' && (
+            <FlexibleTeamStandingsTab
+              students={students}
+              records={flexibleRecords}
+              config={flexibleConfig}
+              teamHistory={flexibleTeamHistory}
+              weekSnapshots={flexibleWeekSnapshots}
+              classConfig={classConfig}
+              isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+              onLockWeek={handleLockFlexibleWeek}
+              onReopenWeek={handleReopenFlexibleWeek}
+              onSelectStudentProfile={(st) => {
+                setFlexibleSelectedStudentId(st.id);
+                setActiveTab('flexible_student_profile');
+              }}
+            />
+          )}
+
+          {!isRealOfficer && activeTab === 'flexible_student_profile' && (
+            <StudentFlexibleConductTab
+              students={students}
+              initialStudentId={flexibleSelectedStudentId || students[0]?.id}
+              records={flexibleRecords}
+              config={flexibleConfig}
+              weekSnapshots={flexibleWeekSnapshots}
+              classConfig={classConfig}
+              ownerUid={user.uid}
+              workspaceId={classWorkspaceId}
+              geminiConnected={geminiKeyStatus.connected}
+              onOpenGeminiSetup={() => setShowGeminiKeyModal(true)}
+              onToast={showToast}
             />
           )}
 

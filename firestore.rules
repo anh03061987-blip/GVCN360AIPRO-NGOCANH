@@ -677,8 +677,9 @@ service cloud.firestore {
           'ownerUid', 'workspaceId', 'emulationMethod', 'version', 'effectiveFromWeek',
           'effectiveDate', 'updatedBy', 'updatedAtMs', 'basePoints', 'commonViolationPoints',
           'speakingPoints', 'rankingMode', 'allowExceedBase', 'allowNegative',
-          'commonViolationRequiresApproval', 'speakingRequiresApproval', 'semester1EndWeek',
-          'commonViolations', 'specialViolations', 'otherBonusCatalog', 'createdAt', 'updatedAt'
+          'commonViolationRequiresApproval', 'speakingRequiresApproval', 'excusedAbsenceRequiresApproval',
+          'semester1EndWeek', 'commonViolations', 'specialViolations', 'neutralCriteria',
+          'otherBonusCatalog', 'createdAt', 'updatedAt'
         ]) &&
         data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
         data.emulationMethod in ['abc', 'flexible_points'] &&
@@ -695,9 +696,11 @@ service cloud.firestore {
         data.allowNegative is bool &&
         data.commonViolationRequiresApproval is bool &&
         data.speakingRequiresApproval is bool &&
+        (!('excusedAbsenceRequiresApproval' in data) || data.excusedAbsenceRequiresApproval is bool) &&
         data.semester1EndWeek is number && data.semester1EndWeek >= 1 && data.semester1EndWeek <= 34 &&
         data.commonViolations is list && data.commonViolations.size() <= 60 &&
         data.specialViolations is list && data.specialViolations.size() <= 60 &&
+        (!('neutralCriteria' in data) || (data.neutralCriteria is list && data.neutralCriteria.size() <= 20)) &&
         data.otherBonusCatalog is list && data.otherBonusCatalog.size() <= 40;
     }
 
@@ -721,6 +724,7 @@ service cloud.firestore {
           'approvedPoint', 'configVersion', 'status', 'classificationNote', 'idempotencyKey',
           'submittedBy', 'submittedByUid', 'submittedByRole', 'submittedAtMs',
           'approvedBy', 'approvedByUid', 'approvedAtMs', 'adjustmentReason', 'note',
+          'source', 'attendanceRefId', 'needsReconciliation',
           'updatedAtMs', 'createdAt', 'updatedAt'
         ]) &&
         data.workspaceId is string && data.workspaceId == workspaceId && data.workspaceId.size() <= 128 &&
@@ -735,15 +739,16 @@ service cloud.firestore {
         data.weekLabel is string && data.weekLabel.size() <= 40 &&
         data.eventDate is string && data.eventDate.size() <= 30 &&
         data.subjectOrPeriod is string && data.subjectOrPeriod.size() <= 120 &&
-        data.eventType in ['common_violation', 'special_violation', 'speaking', 'other_bonus'] &&
+        data.eventType in ['common_violation', 'special_violation', 'excused_absence', 'speaking', 'other_bonus'] &&
         data.originalContent is string && data.originalContent.size() > 0 && data.originalContent.size() <= 1000 &&
         data.normalizedContent is string && data.normalizedContent.size() <= 1000 &&
         data.categoryId is string && data.categoryId.size() <= 80 &&
         data.categoryName is string && data.categoryName.size() <= 200 &&
-        data.severity in ['normal', 'special', 'positive'] &&
+        data.severity in ['normal', 'special', 'positive', 'neutral'] &&
         data.quantity is number && data.quantity >= 1 && data.quantity <= 100 &&
         data.configuredPoint is number && data.configuredPoint >= 0 && data.configuredPoint <= 10000 &&
         data.approvedPoint is number && data.approvedPoint >= 0 && data.approvedPoint <= 10000 &&
+        (data.eventType != 'excused_absence' || (data.configuredPoint == 0 && data.approvedPoint == 0 && data.severity == 'neutral')) &&
         data.configVersion is number && data.configVersion >= 1 &&
         data.status in ['pending', 'needs_confirmation', 'needs_revision', 'approved', 'rejected', 'cancelled'] &&
         data.classificationNote is string && data.classificationNote.size() <= 500 &&
@@ -757,6 +762,9 @@ service cloud.firestore {
         data.approvedAtMs is number &&
         data.adjustmentReason is string && data.adjustmentReason.size() <= 600 &&
         data.note is string && data.note.size() <= 600 &&
+        (!('source' in data) || data.source in ['team_leader_entry', 'teacher_entry', 'attendance_sync', 'legacy_migration']) &&
+        (!('attendanceRefId' in data) || (data.attendanceRefId is string && data.attendanceRefId.size() <= 128)) &&
+        (!('needsReconciliation' in data) || data.needsReconciliation is bool) &&
         data.updatedAtMs is number;
     }
 
