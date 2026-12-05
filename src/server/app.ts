@@ -483,6 +483,8 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     }
   }
 
+  const VERIFIED_OWNER_ADMIN_EMAIL = 'anh03061987@gmail.com';
+
   function getConfiguredAdminUids(): string[] {
     const raw = (process.env.ADMIN_UIDS || '').trim();
     if (!raw) return [];
@@ -492,6 +494,22 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       const cleaned = part.trim().replace(/^['"]|['"]$/g, '');
       if (!cleaned || cleaned === 'REPLACE_WITH_ADMIN_FIREBASE_UID') continue;
       if (SAFE_DOC_ID_REGEX.test(cleaned) && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        result.push(cleaned);
+      }
+    }
+    return result;
+  }
+
+  function getConfiguredAdminEmails(): string[] {
+    const raw = (process.env.ADMIN_EMAILS || '').trim();
+    if (!raw) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const part of raw.split(/[,;\s]+/)) {
+      const cleaned = part.trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+      if (!cleaned || !cleaned.includes('@')) continue;
+      if (!seen.has(cleaned)) {
         seen.add(cleaned);
         result.push(cleaned);
       }
@@ -526,18 +544,33 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
   async function resolveServerAdminStatus(
     decoded: DecodedIdToken,
     idToken: string
-  ): Promise<{ isAdmin: boolean; adminConfigured: boolean; source: 'env_uid' | 'firestore_admins' | 'none' }> {
+  ): Promise<{
+    isAdmin: boolean;
+    adminConfigured: boolean;
+    source: 'env_uid' | 'env_email' | 'owner_email' | 'firestore_admins' | 'none';
+  }> {
     const configuredAdminUids = getConfiguredAdminUids();
+    const configuredAdminEmails = getConfiguredAdminEmails();
+    const hasEnvAdminConfig = configuredAdminUids.length > 0 || configuredAdminEmails.length > 0;
     if (decoded.email_verified !== true) {
-      return { isAdmin: false, adminConfigured: configuredAdminUids.length > 0, source: 'none' };
+      return { isAdmin: false, adminConfigured: hasEnvAdminConfig, source: 'none' };
     }
     const email = (decoded.email || '').trim().toLowerCase();
     if (!email || email.endsWith(`@${OFFICER_AUTH_DOMAIN}`)) {
-      return { isAdmin: false, adminConfigured: configuredAdminUids.length > 0, source: 'none' };
+      return { isAdmin: false, adminConfigured: hasEnvAdminConfig, source: 'none' };
     }
 
     if (configuredAdminUids.includes(decoded.uid)) {
       return { isAdmin: true, adminConfigured: true, source: 'env_uid' };
+    }
+
+    if (configuredAdminEmails.includes(email)) {
+      return { isAdmin: true, adminConfigured: true, source: 'env_email' };
+    }
+
+    // Đồng bộ trực tiếp với firestore.rules (isAdmin(): request.auth.token.email == 'anh03061987@gmail.com')
+    if (email === VERIFIED_OWNER_ADMIN_EMAIL) {
+      return { isAdmin: true, adminConfigured: true, source: 'owner_email' };
     }
 
     // Kiểm tra bản ghi quản trị admins/{uid} trong Firestore (xác thực bởi token thật)
@@ -561,8 +594,8 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
       // Không tự động cấp quyền quản trị khi không xác minh được admins/{uid}
     }
 
-    // Tuyệt đối KHÔNG tự động cấp quyền quản trị khi thiếu ADMIN_UIDS hoặc không có admins/{uid}
-    return { isAdmin: false, adminConfigured: configuredAdminUids.length > 0, source: 'none' };
+    // Tuyệt đối KHÔNG tự động cấp quyền quản trị cho tài khoản ngoài danh sách quản trị viên
+    return { isAdmin: false, adminConfigured: hasEnvAdminConfig, source: 'none' };
   }
 
   async function checkTeacherApprovedViaFirestoreRest(

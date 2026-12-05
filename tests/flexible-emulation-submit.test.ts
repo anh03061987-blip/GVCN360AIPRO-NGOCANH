@@ -221,6 +221,30 @@ const mockVerifyIdToken = async (token: string): Promise<any> => {
       name: 'Tổ trưởng 1 Mock',
     };
   }
+  if (token === 'owner-admin-token') {
+    return {
+      uid: 'uid_owner_admin_anh',
+      email: 'anh03061987@gmail.com',
+      email_verified: true,
+      name: 'Admin GVCN 360',
+    };
+  }
+  if (token === 'unverified-owner-token') {
+    return {
+      uid: 'uid_owner_admin_anh',
+      email: 'anh03061987@gmail.com',
+      email_verified: false,
+      name: 'Unverified',
+    };
+  }
+  if (token === 'unapproved-teacher-token') {
+    return {
+      uid: 'uid_unapproved_teacher',
+      email: 'gv.chuaduyet@gmail.com',
+      email_verified: true,
+      name: 'GV Chưa Duyệt',
+    };
+  }
   throw new Error('Invalid mock token');
 };
 
@@ -753,6 +777,47 @@ async function main() {
         });
         assert.equal(tooManyChunks.status, 400);
         assert.equal(tooManyChunks.data.code, 'INVALID_RPC_ENVELOPE');
+      }
+    );
+
+    await runTest(
+      'SUBMIT-11',
+      'Admin chủ sở hữu (anh03061987@gmail.com) được xác minh isAdmin=true & approved=true không bị lỗi TEACHER_APPROVAL_REQUIRED; GV chưa duyệt vẫn bị chặn',
+      async () => {
+        const prevAdminUids = process.env.ADMIN_UIDS;
+        process.env.ADMIN_UIDS = '';
+        try {
+          // 1. Owner admin (verified) -> /api/auth/verify & /api/teacher/gemini-key/status PASS
+          const verifyOwner = await httpJson(port, 'GET', '/api/auth/verify', undefined, {
+            'X-Firebase-Auth': 'owner-admin-token',
+          });
+          assert.equal(verifyOwner.status, 200);
+          assert.equal(verifyOwner.data.isAdmin, true);
+          assert.equal(verifyOwner.data.isPrimaryAdmin, true);
+          assert.equal(verifyOwner.data.approved, true);
+
+          const ownerKeyStatus = await httpJson(port, 'GET', '/api/teacher/gemini-key/status', undefined, {
+            'X-Firebase-Auth': 'owner-admin-token',
+          });
+          assert.equal(ownerKeyStatus.status, 200);
+          assert.equal(typeof ownerKeyStatus.data.connected, 'boolean');
+
+          // 2. Unverified email claiming owner email -> STILL blocked 403 EMAIL_NOT_VERIFIED
+          const unverified = await httpJson(port, 'GET', '/api/auth/verify', undefined, {
+            'X-Firebase-Auth': 'unverified-owner-token',
+          });
+          assert.equal(unverified.status, 403);
+          assert.equal(unverified.data.code, 'EMAIL_NOT_VERIFIED');
+
+          // 3. Regular unapproved teacher -> STILL blocked 403 TEACHER_APPROVAL_REQUIRED
+          const unapprovedKey = await httpJson(port, 'GET', '/api/teacher/gemini-key/status', undefined, {
+            'X-Firebase-Auth': 'unapproved-teacher-token',
+          });
+          assert.equal(unapprovedKey.status, 403);
+          assert.equal(unapprovedKey.data.code, 'TEACHER_APPROVAL_REQUIRED');
+        } finally {
+          process.env.ADMIN_UIDS = prevAdminUids;
+        }
       }
     );
   } finally {
