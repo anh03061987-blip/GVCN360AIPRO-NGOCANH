@@ -6,6 +6,8 @@ import {
   X,
   Lock,
   History,
+  Calendar,
+  CheckSquare,
 } from 'lucide-react';
 import { TICKET_TYPES } from '../../constants/gvcnConstants';
 import type {
@@ -71,23 +73,7 @@ export function ModerationTab({
   onModerateTicket,
 }: ModerationTabProps) {
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#102744]">Trung tâm Kiểm duyệt Phiếu Đề Xuất</h2>
-          <p className="text-sm text-slate-500">
-            {activeRoleId === 'gvcn'
-              ? 'Bạn đang đăng nhập với quyền GVCN. Có thể duyệt từng phiếu hoặc duyệt hàng loạt các phiếu đủ điều kiện theo bộ lọc.'
-              : 'Chế độ chỉ xem: Chỉ Giáo viên chủ nhiệm mới có quyền phê duyệt (cán bộ lớp kiêm nhiệm 2 chức vụ cũng không có quyền duyệt).'}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-800 text-xs font-bold">
-            Chờ duyệt toàn lớp: {pendingCount} phiếu
-          </span>
-        </div>
-      </div>
-
+    <div className="space-y-4">
       {/* Báo cáo kết quả sau đợt duyệt hàng loạt */}
       {batchApprovalReport && (
         <div className="p-4 rounded-2xl bg-teal-50 border border-teal-300 text-xs text-teal-950 space-y-2">
@@ -122,9 +108,9 @@ export function ModerationTab({
         </div>
       )}
 
-      {/* Thanh Bộ lọc Phạm vi & Công cụ Duyệt Hàng Loạt */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Thanh Bộ lọc & Công cụ Duyệt Hàng Loạt thu gọn */}
+      <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
               value={modFilterStatus}
@@ -132,21 +118,13 @@ export function ModerationTab({
                 setModFilterStatus(e.target.value);
                 setSelectedTicketIds([]);
               }}
-              className="px-3 py-2 rounded-xl border border-slate-300 font-bold bg-slate-50"
+              className="px-3 py-1.5 rounded-xl border border-slate-300 font-bold bg-slate-50"
             >
-              <option value="pending">
-                Trạng thái: Chờ duyệt ({tickets.filter((t) => t.status === 'pending').length})
-              </option>
-              <option value="needs_revision">
-                Cần sửa / Tranh chấp ({tickets.filter((t) => t.status === 'needs_revision').length})
-              </option>
-              <option value="approved">
-                Đã phê duyệt ({tickets.filter((t) => t.status === 'approved').length})
-              </option>
-              <option value="rejected">
-                Đã từ chối ({tickets.filter((t) => t.status === 'rejected').length})
-              </option>
-              <option value="all">Tất cả trạng thái ({tickets.length})</option>
+              <option value="pending">Chờ duyệt ({tickets.filter((t) => t.status === 'pending').length})</option>
+              <option value="needs_revision">Cần sửa ({tickets.filter((t) => t.status === 'needs_revision').length})</option>
+              <option value="approved">Đã duyệt ({tickets.filter((t) => t.status === 'approved').length})</option>
+              <option value="rejected">Từ chối ({tickets.filter((t) => t.status === 'rejected').length})</option>
+              <option value="all">Tất cả ({tickets.length})</option>
             </select>
 
             <select
@@ -155,7 +133,7 @@ export function ModerationTab({
                 setModFilterType(e.target.value);
                 setSelectedTicketIds([]);
               }}
-              className="px-3 py-2 rounded-xl border border-slate-300 font-semibold bg-slate-50"
+              className="px-3 py-1.5 rounded-xl border border-slate-300 font-semibold bg-slate-50"
             >
               <option value="all">Tất cả loại phiếu</option>
               {Object.entries(TICKET_TYPES).map(([k, v]) => (
@@ -167,7 +145,7 @@ export function ModerationTab({
           </div>
 
           {activeRoleId === 'gvcn' && currentRole.canApprove && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => {
@@ -177,46 +155,38 @@ export function ModerationTab({
                   setSelectedTicketIds(isAllSelected ? [] : allEligibleIds);
                 }}
                 disabled={eligibleFilteredTickets.length === 0}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 font-bold"
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 font-bold"
               >
                 {eligibleFilteredTickets.length > 0 &&
                 eligibleFilteredTickets.every((t) => selectedTicketIds.includes(t.id))
                   ? 'Bỏ chọn tất cả'
-                  : `Chọn tất cả phiếu đủ điều kiện ở bộ lọc hiện tại (${eligibleFilteredTickets.length})`}
+                  : `Chọn đủ ĐK (${eligibleFilteredTickets.length})`}
               </button>
 
               <button
                 type="button"
                 onClick={() => onOpenBatchConfirmModal('selected')}
                 disabled={selectedTicketIds.length === 0}
-                className="px-3.5 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 disabled:opacity-50 text-white font-bold shadow-xs"
+                className="px-3.5 py-1.5 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 disabled:opacity-50 text-white font-bold shadow-xs"
               >
-                Duyệt các phiếu đã chọn ({selectedTicketIds.length})
+                Duyệt đã chọn ({selectedTicketIds.length})
               </button>
 
               <button
                 type="button"
                 onClick={() => onOpenBatchConfirmModal('all_eligible')}
                 disabled={eligibleFilteredTickets.length === 0}
-                className="px-3.5 py-2 rounded-xl bg-[#102744] hover:bg-slate-800 disabled:opacity-50 text-white font-bold shadow-xs"
+                className="px-3.5 py-1.5 rounded-xl bg-[#102744] hover:bg-slate-800 disabled:opacity-50 text-white font-bold shadow-xs"
               >
-                Duyệt tất cả phiếu đủ điều kiện ({eligibleFilteredTickets.length})
+                Duyệt nhanh tất cả ({eligibleFilteredTickets.length})
               </button>
             </div>
           )}
         </div>
 
-        <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <div className="text-[11px] text-slate-500 flex items-center justify-end pt-1.5 border-t border-slate-100">
           <span>
-            Phạm vi áp dụng:{' '}
-            <strong>
-              {classConfig.schoolName} • Lớp {classConfig.className} • {classConfig.schoolYear}
-            </strong>
-            . Không duyệt ngầm phiếu ngoài lớp hoặc ngoài bộ lọc.
-          </span>
-          <span>
-            Đủ điều kiện duyệt lô: <strong className="text-emerald-700">{eligibleFilteredTickets.length}</strong> • Cần
-            xem riêng:{' '}
+            Cần xem riêng:{' '}
             <strong className="text-amber-700">
               {filteredModerationTickets.length - eligibleFilteredTickets.length}
             </strong>
@@ -332,6 +302,83 @@ export function ModerationTab({
                     </div>
 
                     <p className="text-sm text-slate-600">{ticket.description}</p>
+                    {ticket.type === 'lich_truc_nhat' && ticket.scheduleData && (
+                      <div className="mt-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs space-y-2">
+                        <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Chi tiết Lịch trực nhật {ticket.weekLabel || ''}:</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-slate-700">
+                          {['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'].map((day) => {
+                            const sess = ticket.scheduleData.daySessions?.[day];
+                            if (!sess || (!sess.morning && !sess.afternoon)) return null;
+                            const reg = ticket.scheduleData.regularAssignments || {};
+                            return (
+                              <div key={day} className="p-2 rounded-lg bg-white border border-emerald-100 space-y-1">
+                                <div className="font-bold text-slate-800">{day}</div>
+                                {sess.morning && (
+                                  <div>
+                                    <span className="font-semibold text-amber-700">Sáng:</span>{' '}
+                                    {(reg[`${day}_sáng`] || []).join(', ') || 'Chưa phân công'}
+                                  </div>
+                                )}
+                                {sess.afternoon && (
+                                  <div>
+                                    <span className="font-semibold text-blue-700">Chiều:</span>{' '}
+                                    {(reg[`${day}_chiều`] || []).join(', ') || 'Chưa phân công'}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {ticket.scheduleData.supplementalDuties && ticket.scheduleData.supplementalDuties.length > 0 && (
+                          <div className="pt-2 border-t border-emerald-200/60">
+                            <span className="font-bold text-teal-900">Trực bổ sung ({ticket.scheduleData.supplementalDuties.length} học sinh):</span>
+                            <div className="mt-1 space-y-1">
+                              {ticket.scheduleData.supplementalDuties.map((sup: any, sIdx: number) => (
+                                <div key={sIdx} className="text-slate-600">
+                                  • <strong>{sup.studentName}</strong> ({sup.dates?.join(', ')} - {sup.sessions?.join(', ')}): {sup.task} {sup.reason ? `(${sup.reason})` : ''}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {ticket.type === 'kiem_tra_ve_sinh' && ticket.hygieneData && (
+                      <div className="mt-3 p-3 rounded-xl bg-teal-50/70 border border-teal-200 text-xs space-y-2">
+                        <div className="font-bold text-teal-900 flex items-center gap-1.5">
+                          <CheckSquare className="w-3.5 h-3.5 text-teal-700" />
+                          <span>Chi tiết Kiểm tra Vệ sinh ({ticket.hygieneData.weekLabel} - {ticket.hygieneData.dayLabel} - {ticket.hygieneData.sessionLabel}):</span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
+                          <div className="p-2 rounded-lg bg-white border border-teal-100 space-y-1">
+                            <div className="font-bold text-slate-800">Hạng mục kiểm tra:</div>
+                            {Object.entries(ticket.hygieneData.checklist || {}).map(([item, status]) => (
+                              <div key={item} className="flex justify-between">
+                                <span>{item}:</span>
+                                <span className={`font-bold ${status === 'Đạt' ? 'text-emerald-600' : status === 'Chưa đạt' ? 'text-rose-600' : 'text-slate-500'}`}>{String(status)}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="p-2 rounded-lg bg-white border border-teal-100 space-y-1">
+                            <div className="font-bold text-slate-800">Đánh giá học sinh:</div>
+                            {Object.entries(ticket.hygieneData.evaluations || {}).map(([name, evalStatus]) => (
+                              <div key={name} className="flex justify-between">
+                                <span>{name}:</span>
+                                <span className="font-bold text-teal-800">{String(evalStatus)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        {ticket.hygieneData.notes && (
+                          <div className="text-slate-600 italic pt-1">
+                            Ghi chú: {ticket.hygieneData.notes}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {ticket.evidence && (
                       <p className="text-xs text-slate-700 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200/80">
                         <strong>Minh chứng:</strong> {ticket.evidence}

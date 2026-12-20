@@ -185,6 +185,7 @@ export function OfficerManagementSection({
   const [allowDirectClassAttendance, setAllowDirectClassAttendance] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [formError, setFormError] = useState('');
+  const [confirmTargetAccount, setConfirmTargetAccount] = useState<OfficerAccountRecord | null>(null);
 
   // Kiểm tra trạng thái bật Email/Password trên Firebase Authentication
   const [authHealth, setAuthHealth] = useState<{
@@ -559,6 +560,19 @@ export function OfficerManagementSection({
             </div>
           )}
 
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                document.getElementById('monitor-direct-attendance-section')?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="px-3 py-1.5 rounded-xl bg-teal-100 hover:bg-teal-200 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs"
+            >
+              <ClipboardCheck className="w-4 h-4 text-[#0C9BA6]" />
+              <span>Đến Quyền điểm danh trực tiếp của Lớp trưởng</span>
+            </button>
+          </div>
+
           {formError && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -823,6 +837,63 @@ export function OfficerManagementSection({
               </div>
             </div>
           </form>
+
+          {/* QUYỀN ĐIỂM DANH TRỰC TIẾP CỦA LỚP TRƯỞNG */}
+          <div id="monitor-direct-attendance-section" className="bg-teal-50/60 border border-teal-200 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="w-5 h-5 text-[#0C9BA6]" />
+                <h4 className="font-extrabold text-sm text-[#102744]">QUYỀN ĐIỂM DANH TRỰC TIẾP CỦA LỚP TRƯỞNG</h4>
+              </div>
+              <span className="text-xs text-teal-900 bg-teal-100 px-2.5 py-1 rounded-lg font-bold">
+                {officerAccounts.filter(a => a.roles.includes('lop_truong') && a.allowDirectClassAttendance).length > 0 ? 'Đang BẬT' : 'Đang TẮT (Mặc định)'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600">
+              Quản lý quyền điểm danh trực tiếp toàn lớp cho tài khoản Lớp trưởng. Khi bật, Lớp trưởng có thể điểm danh trực tiếp từng học sinh theo danh sách. Khi tắt, Lớp trưởng chỉ gửi báo cáo tổng hợp từ 4 Tổ trưởng.
+            </p>
+            {officerAccounts.filter(a => a.roles.includes('lop_truong')).length === 0 ? (
+              <div className="text-xs text-slate-500 italic bg-white/80 p-3 rounded-xl border border-teal-100">
+                Chưa có tài khoản Lớp trưởng nào được tạo. Hãy tạo tài khoản Lớp trưởng ở biểu mẫu phía trên.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {officerAccounts.filter(a => a.roles.includes('lop_truong')).map(acc => {
+                  const isBusy = busyStudentCode === acc.studentCode;
+                  return (
+                    <div key={acc.studentCode} className="bg-white rounded-xl p-3 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-[#102744] text-sm">{acc.studentName}</span>
+                          <span className="text-xs font-mono font-bold bg-teal-50 text-[#0C9BA6] px-2 py-0.5 rounded">{acc.nickname}</span>
+                          <span className="text-xs text-slate-500">• Tổ {acc.team}</span>
+                        </div>
+                        <div className="text-xs text-slate-600">
+                          Trạng thái: <strong className={acc.allowDirectClassAttendance ? 'text-teal-700 font-extrabold' : 'text-slate-600'}>
+                            {acc.allowDirectClassAttendance ? 'Đang BẬT quyền điểm danh trực tiếp' : 'Đang TẮT (Chỉ tổng hợp báo cáo tổ)'}
+                          </strong>
+                        </div>
+                      </div>
+                      {onToggleMonitorDirectAttendance && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmTargetAccount(acc)}
+                          className={`px-4 py-2 rounded-xl text-xs font-bold shadow-2xs transition-all ${
+                            acc.allowDirectClassAttendance
+                              ? 'bg-rose-100 hover:bg-rose-200 text-rose-800'
+                              : 'bg-[#0C9BA6] hover:opacity-95 text-white'
+                          }`}
+                        >
+                          {isBusy ? 'Đang xử lý...' : (acc.allowDirectClassAttendance ? 'Tắt quyền trực tiếp' : 'Bật quyền điểm danh trực tiếp')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Danh sách tài khoản cán bộ lớp đã cấp */}
           <div className="space-y-3">
@@ -1583,8 +1654,49 @@ export function OfficerManagementSection({
               </div>
             </div>
           )}
+          {permissionAuditLogs.length === 0 && null}
         </div>
       </div>
+
+      {confirmTargetAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4 border border-slate-200">
+            <h3 className="text-base font-extrabold text-[#102744]">Xác nhận thay đổi quyền Lớp trưởng</h3>
+            <p className="text-xs text-slate-600">
+              Bạn có chắc chắn muốn {confirmTargetAccount.allowDirectClassAttendance ? 'TẮT' : 'BẬT'} quyền điểm danh trực tiếp toàn lớp cho Lớp trưởng <strong>{confirmTargetAccount.studentName}</strong> ({confirmTargetAccount.nickname}) không?
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTargetAccount(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const acc = confirmTargetAccount;
+                  setConfirmTargetAccount(null);
+                  if (!onToggleMonitorDirectAttendance) return;
+                  setBusyStudentCode(acc.studentCode);
+                  setFormError('');
+                  try {
+                    await onToggleMonitorDirectAttendance(acc);
+                  } catch (err) {
+                    setFormError(err instanceof Error ? err.message : 'Không thể cập nhật quyền điểm danh trực tiếp.');
+                  } finally {
+                    setBusyStudentCode(null);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:opacity-95 text-white text-xs font-bold"
+              >
+                Xác nhận
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

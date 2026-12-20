@@ -42,6 +42,7 @@ import {
   SubjectScoreRecord as SubjectScore,
   TicketRecord as Ticket,
   WeeklySnapshot,
+  FlexibleWeekSnapshot,
 } from '../../types/gvcn';
 import {
   AUTO_CHECK_DISCLAIMER,
@@ -67,6 +68,8 @@ import { getStoredPreferredGeminiModel } from '../GeminiKeySetupPanel';
 
 interface PedagogicalAssistantTabProps {
   classWorkspaceId?: string;
+  initialStudentId?: string;
+  onBackToRoster?: () => void;
   classConfig: ClassConfig;
   students: Student[];
   studentPii: Record<string, StudentPiiRecord>;
@@ -74,6 +77,10 @@ interface PedagogicalAssistantTabProps {
   activeSubjectSlug: string;
   activeSubjectName: string;
   weeklySnapshots: WeeklySnapshot[];
+  emulationMode: 'abc' | 'flexible_points' | 'unknown';
+  flexibleWeekSnapshots: FlexibleWeekSnapshot[];
+  evidenceOwnerUid: string;
+  semester1EndWeek?: number;
   tickets: Ticket[];
   grade12Profiles: Record<string, Grade12Profile>;
   observationsById: Record<string, PedagogicalObservationRecord>;
@@ -131,6 +138,8 @@ function formatDateTime(ms?: number | null): string {
 
 export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = ({
   classWorkspaceId,
+  initialStudentId,
+  onBackToRoster,
   classConfig,
   students,
   studentPii,
@@ -138,6 +147,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
   activeSubjectSlug,
   activeSubjectName,
   weeklySnapshots,
+  emulationMode, flexibleWeekSnapshots, evidenceOwnerUid, semester1EndWeek,
   tickets,
   grade12Profiles,
   observationsById,
@@ -165,21 +175,14 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
   const [activeSubTab, setActiveSubTab] = useState<'report_card' | 'parent_message'>('report_card');
   const [semester, setSemester] = useState<PedagogicalSemester>('Học kỳ I');
   const [studentSearch, setStudentSearch] = useState('');
-  const [selectedStudentCode, setSelectedStudentCode] = useState<string>(
-    sortedStudents[0]?.code || '',
-  );
-
+  // Open the requested stable student ID, never silently fall back to another pupil.
+  const [selectedRosterId, setSelectedRosterId] = useState<string>(initialStudentId || '');
   useEffect(() => {
-    if (!selectedStudentCode && sortedStudents[0]?.code) {
-      setSelectedStudentCode(sortedStudents[0].code);
-    } else if (
-      selectedStudentCode &&
-      sortedStudents.length > 0 &&
-      !sortedStudents.some((s) => s.code === selectedStudentCode)
-    ) {
-      setSelectedStudentCode(sortedStudents[0].code);
+    if (!initialStudentId && !selectedRosterId && sortedStudents.length > 0) {
+      const first = sortedStudents.find((st) => st.id && st.code && sortedStudents.filter((row) => row.id === st.id).length === 1 && sortedStudents.filter((row) => row.code === st.code).length === 1);
+      if (first) setSelectedRosterId(first.id);
     }
-  }, [selectedStudentCode, sortedStudents]);
+  }, [initialStudentId, selectedRosterId, sortedStudents]);
 
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
@@ -195,10 +198,11 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
     });
   }, [sortedStudents, studentSearch]);
 
-  const selectedStudent = useMemo(
-    () => sortedStudents.find((s) => s.code === selectedStudentCode) || sortedStudents[0] || null,
-    [sortedStudents, selectedStudentCode],
-  );
+  const selectedStudent = useMemo(() => {
+    if (!selectedRosterId) return null;
+    const matches = sortedStudents.filter((st) => st.id === selectedRosterId);
+    return matches.length === 1 && matches[0].code && sortedStudents.filter((st) => st.code === matches[0].code).length === 1 ? matches[0] : null;
+  }, [sortedStudents, selectedRosterId]);
 
   const selectedStudentId = selectedStudent ? selectedStudent.id || selectedStudent.code : '';
   const selectedPii = selectedStudent ? studentPii[selectedStudent.code] : undefined;
@@ -235,6 +239,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
       activeSubjectName,
       subjectScores,
       weeklySnapshots,
+      emulationMode, flexibleWeekSnapshots, evidenceOwnerUid, evidenceWorkspaceId: classWorkspaceId, semester1EndWeek,
       tickets,
       grade12Profiles,
       observation: existingObservation,
@@ -247,6 +252,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
     activeSubjectName,
     subjectScores,
     weeklySnapshots,
+    emulationMode, flexibleWeekSnapshots, evidenceOwnerUid, classWorkspaceId, semester1EndWeek,
     tickets,
     grade12Profiles,
     existingObservation,
@@ -1139,6 +1145,11 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
         </div>
       )}
 
+      {onBackToRoster && (
+        <button type="button" disabled={savingObs || rcSaving || pmSaving || Boolean(rcAiLoading) || Boolean(pmAiLoading)}
+          onClick={() => { if (window.confirm('Quay lại Hồ sơ học sinh? Nội dung chưa lưu có thể bị mất.')) onBackToRoster(); }}
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#102744] disabled:opacity-50">← Về Hồ sơ học sinh</button>
+      )}
       {/* HEADER BAR */}
       <div className="rounded-2xl bg-gradient-to-r from-[#102744] via-[#15365C] to-[#0C7D87] text-white p-5 shadow-md">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -1274,11 +1285,13 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
               Chọn 01 học sinh theo đúng STT Excel &amp; Mã MOET
             </label>
             <select
-              value={selectedStudent?.code || ''}
-              onChange={(e) => setSelectedStudentCode(e.target.value)}
+              value={selectedStudent?.id || ''}
+              disabled={savingObs || rcSaving || pmSaving || Boolean(rcAiLoading) || Boolean(pmAiLoading)}
+              onChange={(e) => setSelectedRosterId(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-[#102744] bg-white focus:outline-none focus:ring-2 focus:ring-[#0C9BA6]"
             >
-              {filteredStudents.map((st, idx) => {
+              <option value="" disabled>Chọn học sinh cần nhận xét</option>
+              {filteredStudents.filter((st) => st.id && st.code && sortedStudents.filter((row) => row.id === st.id).length === 1 && sortedStudents.filter((row) => row.code === st.code).length === 1).map((st, idx) => {
                 const stt = typeof st.rosterOrder === 'number' ? st.rosterOrder : idx + 1;
                 const doc =
                   reportCardCommentsById[getReportCardCommentDocId(st.id || st.code, semester)];
@@ -1289,7 +1302,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
                       ? ' [Nháp]'
                       : '';
                 return (
-                  <option key={st.code} value={st.code}>
+                  <option key={st.id} value={st.id}>
                     #{String(stt).padStart(2, '0')} • {st.fullName} • MOET: {st.moetCode || 'Chưa có'} • Tổ {st.team}
                     {statusTag}
                   </option>
@@ -1299,6 +1312,7 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
           </div>
         </div>
 
+        {!selectedStudent && <p className="rounded-lg bg-amber-50 text-amber-900 p-3 text-xs">Chưa xác định duy nhất học sinh. Hãy chọn đúng hồ sơ; hệ thống không tự chuyển sang học sinh khác.</p>}
         {/* SINGLE-STUDENT IDENTITY BANNER */}
         {selectedStudent && evidence && (
           <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1425,21 +1439,21 @@ export const PedagogicalAssistantTab: React.FC<PedagogicalAssistantTabProps> = (
               {/* INTERNAL EMULATION SEPARATION BOX */}
               <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-1 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-sky-950">Thi đua tuần nội bộ ({semester})</span>
+                  <span className="font-bold text-sky-950">Thi đua {emulationMode === 'flexible_points' ? '360' : emulationMode === 'abc' ? 'A/B/C' : 'chưa xác minh'} nội bộ ({semester})</span>
                   <span className="text-[11px] font-semibold text-sky-800">
                     {evidence.internalEmulation.totalLockedWeeks} tuần đã chốt
                   </span>
                 </div>
                 {evidence.internalEmulation.totalLockedWeeks > 0 ? (
                   <div className="text-sky-900 font-semibold">
-                    Loại A: {evidence.internalEmulation.countA} • Loại B: {evidence.internalEmulation.countB} • Loại C:{' '}
-                    {evidence.internalEmulation.countC}
+                    {emulationMode === 'flexible_points' ? <>Bình quân: {evidence.internalEmulation.averageScore?.toFixed(2)} điểm</> : <>Loại A: {evidence.internalEmulation.countA} • Loại B: {evidence.internalEmulation.countB} • Loại C: {evidence.internalEmulation.countC}</>}
                   </div>
                 ) : (
-                  <div className="text-sky-800/70 italic">Chưa có tuần thi đua đã chốt trong {semester}.</div>
+                  <div className="text-sky-800/70 italic">{emulationMode === 'unknown' ? 'Chưa xác minh phương thức; không dùng dữ liệu thi đua để nhận xét.' : `Chưa có minh chứng tuần đã chốt hợp lệ trong ${semester}.`}</div>
                 )}
+                {emulationMode === 'flexible_points' && evidence.internalEmulation.weekDetails.map(detail=><div key={detail} className="text-sky-900">{detail}</div>)}
                 <p className="text-[11px] text-sky-900/80 leading-snug pt-0.5">
-                  Lưu ý: Thi đua A/B/C là theo dõi nội bộ, <strong>KHÔNG</strong> tự quy đổi thành xếp loại Rèn luyện TT22.
+                  Chỉ sử dụng phương thức đang xác minh; không gộp lịch sử hai phương thức. Thi đua nội bộ là dữ liệu tham khảo, <strong>KHÔNG</strong> tự quy đổi thành xếp loại Rèn luyện TT22.
                 </p>
               </div>
 

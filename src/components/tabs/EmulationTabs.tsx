@@ -310,6 +310,8 @@ interface TicketsTabProps {
   onSubmitTicket: (e: React.FormEvent) => void;
   onOpenAttendanceTab: () => void;
   tickets: TicketRecord[];
+  isFlexibleOnly?: boolean;
+  onNavigateToFlexible?: () => void;
 }
 
 export function TicketsTab({
@@ -322,11 +324,24 @@ export function TicketsTab({
   onSubmitTicket,
   onOpenAttendanceTab,
   tickets,
+  isFlexibleOnly = false,
+  onNavigateToFlexible,
 }: TicketsTabProps) {
   const scopedStudents = students.filter((s) => !currentRole.team || Number(s.team) === currentRole.team);
   const selectedB1 = emulationStandards.gradeB.find((b) => b.id === ticketForm.criterionId);
   const isWholeClassAttendance =
     ticketForm.type === 'diem_danh' && !currentRole.team && ticketForm.category !== 'Ghi nhận HS vắng / đi muộn';
+
+  const allowedTicketTypes = isFlexibleOnly
+    ? currentRole.allowedTicketTypes.filter((t) => t !== 'ne_nep')
+    : currentRole.allowedTicketTypes;
+
+  React.useEffect(() => {
+    if (isFlexibleOnly && ticketForm.type === 'ne_nep') {
+      const firstValid = allowedTicketTypes[0] || 'diem_danh';
+      setTicketForm((prev) => ({ ...prev, type: firstValid }));
+    }
+  }, [isFlexibleOnly, ticketForm.type]);
 
   return (
     <div className="space-y-6">
@@ -336,6 +351,23 @@ export function TicketsTab({
           Vai trò hiện tại: <strong className="text-[#0C9BA6]">{currentRole.title}</strong> ({currentRole.scope}).
         </p>
       </div>
+
+      {isFlexibleOnly && (
+        <div className="p-4 rounded-2xl bg-teal-50 border border-teal-200 text-xs text-teal-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div>
+            <strong>Lưu ý phương thức Thi đua linh hoạt 360:</strong> Các phiếu vi phạm / phạt / tuyên dương cá nhân (A/B/C) đã được chuyển sang phân hệ 360. Biểu mẫu này hiện chỉ giữ lại các phiếu nghiệp vụ chung.
+          </div>
+          {onNavigateToFlexible && (
+            <button
+              type="button"
+              onClick={onNavigateToFlexible}
+              className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white font-bold shrink-0 shadow-xs"
+            >
+              Đến Ghi nhận Thi đua Tổ (360) →
+            </button>
+          )}
+        </div>
+      )}
 
       <form onSubmit={onSubmitTicket} className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4 text-sm">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -363,7 +395,7 @@ export function TicketsTab({
               }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold"
             >
-              {currentRole.allowedTicketTypes.map((t) => (
+              {allowedTicketTypes.map((t) => (
                 <option key={t} value={t}>
                   {TICKET_TYPES[t].label}
                 </option>

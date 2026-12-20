@@ -1,4 +1,4 @@
-export type TicketType = 'diem_danh' | 'ne_nep' | 'thu_chi' | 'chi_doan' | 'hoc_tap';
+export type TicketType = 'diem_danh' | 'ne_nep' | 'thu_chi' | 'chi_doan' | 'hoc_tap' | 'lich_truc_nhat' | 'kiem_tra_ve_sinh' | 'lao_dong_tap_the' | 'quan_ly_tai_san' | 'bao_cao_tuan';
 export type TicketStatus = 'pending' | 'needs_revision' | 'approved' | 'rejected';
 export type EmulationRank = 'A' | 'B' | 'C';
 export type QuickCheckLevel = 'mastered' | 'consolidating' | 'need_support';
@@ -256,6 +256,31 @@ export interface TicketRecord {
   reviewedByTeacher?: string;
   reviewedByUid?: string;
   reviewedAtMs?: number;
+  reviewNote?: string;
+  scheduleData?: any;
+  hygieneData?: any;
+  verificationProposal?: {
+    status: 'cp' | 'kp' | 'pending';
+    note: string;
+    proposedByUid: string;
+    proposedByTitle: string;
+    proposedAtMs: number;
+  };
+  session?: 'Sáng' | 'Chiều';
+  totalStudents?: number;
+  presentCount?: number;
+  excusedCount?: number;
+  unexcusedCount?: number;
+  lateCount?: number;
+  unverifiedCount?: number;
+  attendanceDetails?: {
+    studentId: string;
+    studentCode: string;
+    studentName: string;
+    teamId: number;
+    status: 'present' | 'excused' | 'unexcused' | 'late' | 'unverified' | 'unknown';
+    note?: string;
+  }[];
   createdAtMs: number;
 }
 
@@ -283,6 +308,19 @@ export interface AttendanceRecord {
   lateCount: number;
   absentSummary: string;
   recordedBy: string;
+  sourceTicketId?: string;
+  weekLabel?: string;
+  workspaceId?: string;
+  classId?: string;
+  academicYearId?: string;
+  details?: {
+    studentId: string;
+    studentCode: string;
+    studentName: string;
+    teamId: number;
+    status: 'present' | 'excused' | 'unexcused' | 'late' | 'unverified' | 'unknown';
+    note?: string;
+  }[];
 }
 
 export interface ClassPlanRecord {
@@ -597,6 +635,22 @@ export interface FlexibleBonusCriterion {
   active: boolean;
 }
 
+export type MaxTurnsMode = 'unlimited' | 'capped';
+export type ShortfallPenaltyMode = 'none' | 'fixed' | 'per_missing_turn';
+export type ParticipationScopeMode = 'semester_default' | 'weekly_custom';
+
+export interface ParticipationConfig {
+  enabled: boolean;
+  pointsPerTurn: number;
+  maxTurnsMode: MaxTurnsMode;
+  maxTurnsPerWeek?: number;
+  minTurnsPerWeek: number;
+  shortfallPenaltyMode: ShortfallPenaltyMode;
+  shortfallPenaltyPoints: number;
+  scopeMode: ParticipationScopeMode;
+  weekOverrides?: Record<string, Partial<ParticipationConfig>>;
+}
+
 export interface FlexibleEmulationConfig {
   id?: string;
   ownerUid?: string;
@@ -617,10 +671,12 @@ export interface FlexibleEmulationConfig {
   speakingRequiresApproval: boolean;
   excusedAbsenceRequiresApproval?: boolean;
   semester1EndWeek: number;
+  semester2EndWeek?: number;
   commonViolations: FlexibleViolationCriterion[];
   specialViolations: FlexibleViolationCriterion[];
   neutralCriteria?: FlexibleNeutralCriterion[];
   otherBonusCatalog: FlexibleBonusCriterion[];
+  participationConfig?: ParticipationConfig;
 }
 
 export interface FlexibleEmulationRecord {
@@ -676,9 +732,14 @@ export interface FlexibleStudentWeekSummary {
   commonViolationCount: number;
   specialViolationCount: number;
   totalViolationCount: number;
+  /** Frozen approved category totals; absent in legacy snapshots. */
+  approvedViolationDetails?: { categoryName: string; severity: "normal" | "special"; count: number; deductionPoints: number }[];
+  /** Whether speaking points were enabled under the selected rule at computation time. */
+  speakingEnabled?: boolean;
   excusedAbsenceCount: number;
   unexcusedAbsenceCount: number;
   approvedDeductionPoints: number;
+  participationPenaltyPoints?: number;
   speakingCount: number;
   approvedSpeakingPoints: number;
   otherBonusCount: number;
@@ -844,3 +905,25 @@ export interface ParentMessageRecord {
   versions: PedagogicalVersionEntry[];
 }
 
+export type ClassMemoryCategory =
+  | 'Sự kiện lớp'
+  | 'Hoạt động Đoàn - Hội'
+  | 'Học tập & Thi đua'
+  | 'Dã ngoại & Ngoại khóa'
+  | 'Khoảnh khắc đáng nhớ';
+
+export interface ClassMemoryRecord {
+  id: string;
+  ownerUid?: string;
+  title: string;
+  date: string;
+  category: ClassMemoryCategory;
+  story: string;
+  highlightTag?: string;
+  albumUrl?: string;
+  thumbnailDataUrl?: string;
+  pinned?: boolean;
+  createdByName: string;
+  createdByRole: string;
+  createdAtMs: number;
+}

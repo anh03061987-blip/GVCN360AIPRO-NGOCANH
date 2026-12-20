@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DEFAULT_HYGIENE_REQUIREMENTS, formatHygieneIncident, groupPendingTeamWeeks, isManagementInformation} from '../src/utils/leanWorkflow';
+import {normalizeLaborDeputyRecordToEvents} from '../src/utils/crossSourceNormalizer';
+import type {FlexibleEmulationRecord} from '../src/types/gvcn';
+const rec=(id:string, overrides:Partial<FlexibleEmulationRecord>={})=>({id,ownerUid:'o',workspaceId:'w',academicYearId:'y',teamId:1,weekNumber:1,status:'pending',...overrides} as FlexibleEmulationRecord);
+test('nine approved reference requirements are unique',()=>{assert.equal(DEFAULT_HYGIENE_REQUIREMENTS.length,9);assert.equal(new Set(DEFAULT_HYGIENE_REQUIREMENTS).size,9)});
+const input={category:'Vệ sinh hành lang',notes:'Có rác sau giờ học',weekLabel:'Tuần 1',date:'2026-09-07',session:'sáng',related:''};
+test('incident output explicitly excludes scoring and does not assign responsibility',()=>{const d=formatHygieneIncident(input);assert.match(d,/không tính điểm/);assert.match(d,/Chưa xác định/)});
+test('empty report rejected',()=>assert.throws(()=>formatHygieneIncident({...input,notes:' '})));
+test('invalid date rejected',()=>assert.throws(()=>formatHygieneIncident({...input,date:'2026-02-30'})));
+test('invalid week and shift rejected',()=>{assert.throws(()=>formatHygieneIncident({...input,weekLabel:'Tuần 36'}));assert.throws(()=>formatHygieneIncident({...input,session:'tối'}))});
+test('group by week team and isolated scope; never show approved history or duplicate IDs',()=>{const g=groupPendingTeamWeeks([rec('a'),rec('a'),rec('b'),rec('c',{teamId:2}),rec('d',{weekNumber:2}),rec('e',{workspaceId:'other'}),rec('f',{status:'approved'}),rec('g',{status:'needs_revision'})]);assert.equal(g.length,4);assert.equal(g.reduce((a,x)=>a+x.records.length,0),6);assert.equal(g.find(x=>x.records.some(r=>r.id==='a'))?.records.length,3)});
+test('management stream identifies new reports but preserves legacy classification',()=>{assert.equal(isManagementInformation({type:'diem_danh'}),true);assert.equal(isManagementInformation({type:'chi_doan'}),true);assert.equal(isManagementInformation({type:'kiem_tra_ve_sinh',hygieneData:{kind:'incident_information'}}),true);assert.equal(isManagementInformation({type:'kiem_tra_ve_sinh',hygieneData:{evaluations:{}}}),false);assert.equal(isManagementInformation({type:'thu_chi'}),false)});
+test('new incident cannot be projected as discipline event even with evaluation fields',()=>{assert.deepEqual(normalizeLaborDeputyRecordToEvents({hygieneData:{kind:'incident_information',evaluations:{'HS':'Không thực hiện'}}},[],{ownerUid:'o',workspaceId:'w',classId:'w',academicYearId:'y'}),[])});
+test('same id in different workspaces is not silently dropped',()=>{assert.equal(groupPendingTeamWeeks([rec('a'),rec('a',{workspaceId:'w2'})]).length,2)});

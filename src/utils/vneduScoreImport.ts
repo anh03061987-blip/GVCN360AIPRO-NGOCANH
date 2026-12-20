@@ -2475,3 +2475,62 @@ export function buildAutoReconcileBatch(
     remainingManualCount: Math.max(0, rows.length - autoMatchedCount),
   };
 }
+
+// GRADE-SUMMARY-01: final results only, using the existing score documents.
+export type FinalResultValue = number | 'Đạt' | 'Chưa đạt';
+export type FinalResultEntry = { studentId: string; code: string; fullName: string; subject: string; docId: string; value: FinalResultValue; expected: string };
+const FINAL_TAG = /(?:^|\s)\[TK_KY: (Đạt|Chưa đạt|\d+(?:\.\d+)?)\]$/;
+export function finalScoreFingerprint(score?: Partial<SubjectScoreRecord> | null): string {
+  return score ? JSON.stringify([score.code, score.fullName, score.team, score.subject, score.tx1 ?? null, score.tx2 ?? null, score.gk ?? null, score.ck ?? null, score.avg ?? null, score.note ?? '', score.updatedBy ?? '']) : 'missing';
+}
+export function readFinalResult(score?: Partial<SubjectScoreRecord> | null): {value: FinalResultValue | null; confirmed: boolean} {
+  if (!score) return {value:null, confirmed:false};
+  const tagged = (score.note || '').match(FINAL_TAG)?.[1];
+  const avg = typeof score.avg === 'number' && Number.isFinite(score.avg) && score.avg >= 0 && score.avg <= 10 ? score.avg : null;
+  if (tagged === 'Đạt' || tagged === 'Chưa đạt') return avg === null ? {value:tagged,confirmed:true} : {value:avg,confirmed:false};
+  return {value:avg,confirmed:avg !== null && tagged !== undefined && Number(tagged) === avg};
+}
+export function finalResultPatch(value: FinalResultValue, score?: Partial<SubjectScoreRecord> | null): {avg: number | null; note: string} {
+  if (typeof value === 'number' ? !Number.isFinite(value) || value < 0 || value > 10 : value !== 'Đạt' && value !== 'Chưa đạt') throw new Error('Kết quả không hợp lệ.');
+  if (typeof value !== 'number' && score?.avg != null) throw new Error('Môn đang có điểm số; cần đối chiếu riêng trước khi chuyển sang nhận xét.');
+  if (typeof value === 'number' && typeof readFinalResult(score).value === 'string') throw new Error('Môn đang có kết quả nhận xét; cần đối chiếu riêng.');
+  const base = (score?.note || '').replace(FINAL_TAG, '').trimEnd();
+  const note = `${base}${base ? ' ' : ''}[TK_KY: ${value}]`;
+  if (note.length > 500) throw new Error('Ghi chú hiện có quá dài; không tự cắt dữ liệu.');
+  return {avg: typeof value === 'number' ? value : null, note};
+}
+export function parseFinalResultGrid(text: string, subjects: readonly string[], students: StudentRecord[], scores: Record<string, SubjectScoreRecord>, semester: VneduSemester, slug: (s:string)=>string): {entries: FinalResultEntry[]; errors: string[]} {
+  const errors:string[] = [], entries:FinalResultEntry[] = [];
+  if (!VNEDU_SEMESTERS.includes(semester)) return {entries,errors:['Giai đoạn không hợp lệ.']};
+  const lines = text.replace(/^\uFEFF/,'').replace(/\r\n/g,'\n').split('\n').filter(l=>l.trim());
+  if (lines.length < 2) return {entries,errors:['Cần dòng tiêu đề và ít nhất một dòng học sinh.']};
+  const headers = lines[0].split('\t').map(s=>s.trim());
+  if (headers[0] !== 'Mã HS' || headers[1] !== 'Họ và tên' || headers.length < 3) return {entries,errors:['Dùng mẫu: Mã HS, Họ và tên, các môn (ngăn cách bằng Tab).']};
+  const cols = headers.slice(2), slugs=cols.map(slug);
+  if (cols.some(s=>!subjects.includes(s)) || new Set(slugs).size !== cols.length) return {entries,errors:['Tên môn không đúng mẫu hoặc bị trùng.']};
+  const seen = new Set<string>(), docIds = new Set<string>();
+  for (let i=1;i<lines.length;i++) {
+    const cells = lines[i].split('\t').map(s=>s.trim());
+    if (cells.length !== headers.length) {errors.push(`Dòng ${i+1}: số cột không khớp.`);continue;}
+    const code=cells[0];
+    const matches=students.filter(s=>s.code===code);
+    if (!code || matches.length!==1 || normalizeNameForCompare(matches[0].fullName)!==normalizeNameForCompare(cells[1]) || seen.has(code)) {errors.push(`Dòng ${i+1}: mã HS/họ tên không khớp duy nhất hoặc bị trùng.`);continue;}
+    seen.add(code); const st=matches[0];
+    for (let j=0;j<cols.length;j++) {
+      const raw=cells[j+2]; if (!raw) continue;
+      const lower=raw.toLocaleLowerCase('vi');
+      const val:FinalResultValue | null = ['đạt','đ','d'].includes(lower)?'Đạt':['chưa đạt','cđ','cd'].includes(lower)?'Chưa đạt':/^\d{1,2}(?:[.,]\d{1,2})?$/.test(raw)?Number(raw.replace(',','.')):null;
+      const docId=getVneduScoreDocId(code,slugs[j],semester);
+      try {
+        if (val===null || !/^[a-zA-Z0-9_-]{1,120}$/.test(docId) || docIds.has(docId)) throw new Error('Kết quả hoặc mã không hợp lệ.');
+        const prior=scores[docId];
+        if (prior && (prior.code!==code || prior.subject!==getVneduSubjectLabel(cols[j],semester))) throw new Error('Bản ghi cũ không khớp môn/kỳ.');
+        finalResultPatch(val,prior);
+        docIds.add(docId);
+        entries.push({studentId:st.id,code,fullName:st.fullName,subject:cols[j],docId,value:val,expected:finalScoreFingerprint(prior)});
+      } catch(e) {errors.push(`Dòng ${i+1}, ${cols[j]}: ${e instanceof Error?e.message:'Không hợp lệ.'}`);}
+    }
+  }
+  if (errors.length) return {entries:[],errors};
+  return {entries,errors:entries.length?[]:['Không có kết quả để nhập. Ô trống không ghi đè.']};
+}

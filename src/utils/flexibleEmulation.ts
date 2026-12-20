@@ -1,3 +1,5 @@
+import { stableSnapshot } from './canonicalPreviewSession';
+import { resolveEffectiveWeekConfig } from './crossSourceCanonicalConfig';
 import type {
   AttendanceRecord,
   FlexibleBonusCriterion,
@@ -14,6 +16,7 @@ import type {
   ParsedViolationPreviewItem,
   StudentConductTimeFilterMode,
   StudentRecord,
+  ParticipationConfig,
 } from '../types/gvcn';
 
 export const DEFAULT_COMMON_VIOLATIONS: FlexibleViolationCriterion[] = [
@@ -241,9 +244,146 @@ export const DEFAULT_OTHER_BONUS_CATALOG: FlexibleBonusCriterion[] = [
   },
 ];
 
+export function normalizeParticipationConfig(raw?: unknown, fallbackPoints?: number): ParticipationConfig {
+  const defPoints = Number.isFinite(fallbackPoints) && fallbackPoints !== undefined ? fallbackPoints : 5;
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : (defPoints > 0);
+  const pointsPerTurn = Number.isFinite(Number(obj.pointsPerTurn)) ? Number(obj.pointsPerTurn) : defPoints;
+  const maxTurnsMode = obj.maxTurnsMode === 'capped' ? 'capped' : 'unlimited';
+  const maxTurnsPerWeek = obj.maxTurnsPerWeek !== undefined ? Math.max(0, Number(obj.maxTurnsPerWeek) || 0) : undefined;
+  const minTurnsPerWeek = Math.max(0, Number(obj.minTurnsPerWeek) || 0);
+  const shortfallPenaltyMode = ['none', 'fixed', 'per_missing_turn'].includes(obj.shortfallPenaltyMode as string)
+    ? (obj.shortfallPenaltyMode as 'none' | 'fixed' | 'per_missing_turn')
+    : 'none';
+  const shortfallPenaltyPoints = Math.max(0, Number(obj.shortfallPenaltyPoints) || 0);
+  const scopeMode = obj.scopeMode === 'weekly_custom' ? 'weekly_custom' : 'semester_default';
+  const weekOverrides = obj.weekOverrides && typeof obj.weekOverrides === 'object'
+    ? (obj.weekOverrides as Record<string, Partial<ParticipationConfig>>)
+    : {};
+
+  return {
+    enabled,
+    pointsPerTurn,
+    maxTurnsMode,
+    ...(maxTurnsPerWeek !== undefined ? { maxTurnsPerWeek } : {}),
+    minTurnsPerWeek,
+    shortfallPenaltyMode,
+    shortfallPenaltyPoints,
+    scopeMode,
+    weekOverrides,
+  };
+}
+
+export function resolveWeeklyParticipationConfig(
+  classConfig: FlexibleEmulationConfig,
+  weekIdOrNum: string | number
+): ParticipationConfig {
+  const base = normalizeParticipationConfig(classConfig.participationConfig, classConfig.speakingPoints);
+  if (base.scopeMode !== 'weekly_custom' || !base.weekOverrides) {
+    return base;
+  }
+  const weekNum = typeof weekIdOrNum === 'number'
+    ? weekIdOrNum
+    : parseWeekNumber(weekIdOrNum);
+  const keys = [`week_${weekNum}`, String(weekNum)];
+  let override: Partial<ParticipationConfig> | undefined;
+  for (const k of keys) {
+    if (base.weekOverrides[k]) {
+      override = base.weekOverrides[k];
+      break;
+    }
+  }
+  if (!override) return base;
+
+  return normalizeParticipationConfig({
+    ...base,
+    ...override,
+    weekOverrides: base.weekOverrides,
+  }, base.pointsPerTurn);
+}
+
+export interface ParticipationScoreResult {
+  actualTurns: number;
+  countedTurns: number;
+  bonusPoints: number;
+  missingTurns: number;
+  penaltyPoints: number;
+  netPoints: number;
+  isBelowMinimum: boolean;
+  summaryLabel: string;
+}
+
+export function calculateParticipationScore(
+  turns: number,
+  config: ParticipationConfig
+): ParticipationScoreResult {
+  const actualTurns = Math.max(0, Number(turns) || 0);
+  if (!config.enabled) {
+    return {
+      actualTurns,
+      countedTurns: 0,
+      bonusPoints: 0,
+      missingTurns: 0,
+      penaltyPoints: 0,
+      netPoints: 0,
+      isBelowMinimum: false,
+      summaryLabel: 'Không tính phát biểu',
+    };
+  }
+
+  const countedTurns = config.maxTurnsMode === 'capped' && config.maxTurnsPerWeek !== undefined
+    ? Math.min(actualTurns, config.maxTurnsPerWeek)
+    : actualTurns;
+
+  const bonusPoints = countedTurns * config.pointsPerTurn;
+  const minTurns = config.minTurnsPerWeek;
+  const isBelowMinimum = actualTurns < minTurns;
+  const missingTurns = isBelowMinimum ? minTurns - actualTurns : 0;
+
+  let penaltyPoints = 0;
+  if (isBelowMinimum) {
+    if (config.shortfallPenaltyMode === 'fixed') {
+      penaltyPoints = config.shortfallPenaltyPoints;
+    } else if (config.shortfallPenaltyMode === 'per_missing_turn') {
+      penaltyPoints = missingTurns * config.shortfallPenaltyPoints;
+    }
+  }
+
+  const netPoints = bonusPoints - penaltyPoints;
+  const signBonus = bonusPoints >= 0 ? `+${bonusPoints}` : `${bonusPoints}`;
+  let summaryLabel = `${signBonus}đ (${countedTurns} lượt)`;
+  if (penaltyPoints > 0) {
+    summaryLabel += ` - trừ ${penaltyPoints}đ (${missingTurns} lượt thiếu)`;
+  }
+
+  return {
+    actualTurns,
+    countedTurns,
+    bonusPoints,
+    missingTurns,
+    penaltyPoints,
+    netPoints,
+    isBelowMinimum,
+    summaryLabel,
+  };
+}
+
 export function createDefaultFlexibleEmulationConfig(
+  ownerUidOrOverrides?: string | Partial<FlexibleEmulationConfig>,
+  workspaceIdOrNull?: string | null,
   overrides?: Partial<FlexibleEmulationConfig>
 ): FlexibleEmulationConfig {
+  let finalOverrides: Partial<FlexibleEmulationConfig> = {};
+  if (typeof ownerUidOrOverrides === 'string') {
+    finalOverrides = {
+      ownerUid: ownerUidOrOverrides,
+      ...(typeof workspaceIdOrNull === 'string' ? { workspaceId: workspaceIdOrNull } : {}),
+      ...(overrides || {}),
+    };
+  } else if (ownerUidOrOverrides && typeof ownerUidOrOverrides === 'object') {
+    finalOverrides = ownerUidOrOverrides;
+  }
+  const speakingPts = finalOverrides?.speakingPoints ?? 5;
   return {
     emulationMethod: 'abc',
     version: 1,
@@ -253,7 +393,7 @@ export function createDefaultFlexibleEmulationConfig(
     updatedAtMs: Date.now(),
     basePoints: 100,
     commonViolationPoints: 10,
-    speakingPoints: 5,
+    speakingPoints: speakingPts,
     rankingMode: 'average',
     allowExceedBase: true,
     allowNegative: true,
@@ -274,7 +414,8 @@ export function createDefaultFlexibleEmulationConfig(
       synonyms: [...n.synonyms],
     })),
     otherBonusCatalog: DEFAULT_OTHER_BONUS_CATALOG.map((b) => ({ ...b })),
-    ...overrides,
+    participationConfig: normalizeParticipationConfig(finalOverrides?.participationConfig, speakingPts),
+    ...finalOverrides,
   };
 }
 
@@ -818,6 +959,68 @@ export function resolveConfigForWeek(
   return sorted[0] || currentConfig;
 }
 
+/** YEAR-02B: use a verified history snapshot, never current/default config for a week. */
+export function resolveHistoricalFlexibleWeek(
+  history: FlexibleEmulationConfig[] | undefined,
+  week: number,
+  scope: { ownerUid: string; workspaceId: string; academicYearId: string }
+): { config: FlexibleEmulationConfig | null; error: string } {
+  try {
+    const result = resolveEffectiveWeekConfig(history?.filter(h => h?.id !== 'current'), week,
+      scope.ownerUid, scope.workspaceId, scope.workspaceId, scope.academicYearId);
+    const config = result.historical;
+    if (!result.valid || !config) return {config: null, error: result.errors.join(' ')};
+    if (config.emulationMethod !== 'flexible_points') return {config: null, error: 'Tuần này chưa áp dụng Thi đua linh hoạt 360.'};
+    if (!Array.isArray(config.commonViolations) || !Array.isArray(config.specialViolations) ||
+        !Array.isArray(config.otherBonusCatalog) ||
+        (config.neutralCriteria !== undefined && !Array.isArray(config.neutralCriteria)) ||
+        !['total','average'].includes(config.rankingMode) ||
+        typeof config.allowExceedBase !== 'boolean' || typeof config.allowNegative !== 'boolean' ||
+        typeof config.commonViolationRequiresApproval !== 'boolean' || typeof config.speakingRequiresApproval !== 'boolean') {
+      return {config: null, error: 'Quy chế lịch sử thiếu trường bắt buộc.'};
+    }
+    const criteria = [...config.commonViolations, ...config.specialViolations, ...(config.neutralCriteria || [])];
+    const ids = new Set<string>();
+    for (const item of criteria) {
+      if (!item || typeof item.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
+          typeof item.name !== 'string' || !Array.isArray(item.synonyms) || item.synonyms.some(v => typeof v !== 'string') ||
+          typeof item.active !== 'boolean' || !Number.isFinite(item.points) || item.points < 0) {
+        return {config: null, error: 'Danh mục tiêu chí lịch sử không hợp lệ hoặc trùng ID.'};
+      }
+      ids.add(item.id);
+    }
+    for (const item of config.otherBonusCatalog) {
+      if (!item || typeof item.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
+          typeof item.name !== 'string' || typeof item.active !== 'boolean') {
+        return {config: null, error: 'Danh mục điểm cộng lịch sử không hợp lệ hoặc trùng ID.'};
+      }
+      ids.add(item.id);
+    }
+    const validation = validateFlexibleConfig(config);
+    if (!validation.valid) return {config: null, error: validation.errors.join(' ')};
+    return {config, error: ''};
+  } catch {
+    return {config: null, error: 'Lịch sử quy chế không hợp lệ; cần GVCN đối chiếu.'};
+  }
+}
+
+/** A stable locked snapshot takes precedence over all later rule edits. */
+export function calculateHistoricalFlexibleStandings(
+  params: Omit<CalculateFlexibleWeekParams, 'config'>,
+  history: FlexibleEmulationConfig[] | undefined,
+  scope: { ownerUid: string; workspaceId: string; academicYearId: string }
+): FlexibleWeekComputationResult | null {
+  if (!Number.isSafeInteger(params.weekNumber) || params.weekNumber < 1 || params.weekNumber > 35) return null;
+  const snapshot = params.lockedSnapshot;
+  if (snapshot?.status === 'locked') {
+    if (snapshot.weekNumber !== params.weekNumber || snapshot.ownerUid !== scope.ownerUid || snapshot.workspaceId !== scope.workspaceId) return null;
+    // The locked branch never reads config; pass the original historical snapshot values only.
+    return calculateFlexibleWeekStandings({...params, config: {version: snapshot.configVersion} as FlexibleEmulationConfig});
+  }
+  const resolved = resolveHistoricalFlexibleWeek(history, params.weekNumber, scope);
+  return resolved.config ? calculateFlexibleWeekStandings({...params, config: resolved.config}) : null;
+}
+
 function applyScoreBounds(
   rawScore: number,
   basePoints: number,
@@ -841,13 +1044,22 @@ function getEffectiveApprovedPoints(record: FlexibleEmulationRecord): number {
   }
   const qty = Math.max(1, Number(record.quantity) || 1);
   // Khi đã duyệt, approvedPoint là tổng điểm chính thức của bản ghi (hoặc fallback từ configuredPoint * qty cho dữ liệu cũ)
-  if (Number.isFinite(record.approvedPoint) && record.approvedPoint > 0) {
+  if (Number.isFinite(record.approvedPoint) && record.approvedPoint >= 0) {
     return record.approvedPoint;
   }
   if (record.eventType === 'other_bonus') {
     return Math.max(0, Number(record.approvedPoint) || 0);
   }
   return Math.max(0, (Number(record.configuredPoint) || 0) * qty);
+}
+
+/** Match the existing submit API quantity bound; never silently round or truncate. */
+export const MAX_SPEAKING_TURNS_PER_SUBMISSION = 100;
+export function validateSpeakingEntry(points: number, turns: number): { enabled: boolean; valid: boolean; quantity: number } {
+  if (!Number.isFinite(points) || points < 0) return { enabled: false, valid: false, quantity: 0 };
+  if (points === 0) return { enabled: false, valid: true, quantity: 0 };
+  const valid = Number.isSafeInteger(turns) && turns >= 0 && turns <= MAX_SPEAKING_TURNS_PER_SUBMISSION;
+  return { enabled: true, valid, quantity: valid ? turns : 0 };
 }
 
 function getEffectivePendingPoints(record: FlexibleEmulationRecord): number {
@@ -957,6 +1169,8 @@ export function calculateFlexibleWeekStandings({
       commonViolationCount: 0,
       specialViolationCount: 0,
       totalViolationCount: 0,
+      approvedViolationDetails: [],
+      speakingEnabled: Number.isFinite(config.speakingPoints) && config.speakingPoints > 0,
       excusedAbsenceCount: 0,
       unexcusedAbsenceCount: 0,
       approvedDeductionPoints: 0,
@@ -996,6 +1210,17 @@ export function calculateFlexibleWeekStandings({
 
     if (rec.status === 'approved') {
       const pts = getEffectiveApprovedPoints(rec);
+      // Record only approved criterion labels, not raw content, dates or private notes.
+      // The same deduplicated records and point resolver feed both the detail and score.
+      if (rec.eventType === 'common_violation' || rec.eventType === 'special_violation') {
+        const severity = rec.eventType === 'special_violation' ? 'special' : 'normal';
+        const categoryName = typeof rec.categoryName === 'string' && rec.categoryName.trim()
+          ? rec.categoryName.trim() : 'Chưa rõ tên tiêu chí';
+        const details = summary.approvedViolationDetails!;
+        const existing = details.find(d => d.categoryName === categoryName && d.severity === severity);
+        if (existing) { existing.count += qty; existing.deductionPoints += pts; }
+        else details.push({categoryName, severity, count: qty, deductionPoints: pts});
+      }
       if (rec.eventType === 'excused_absence') {
         // Vắng có phép: chỉ thống kê chuyên cần, TUYỆT ĐỐI KHÔNG cộng vào vi phạm hay điểm trừ
         summary.excusedAbsenceCount += qty;
@@ -1014,9 +1239,6 @@ export function calculateFlexibleWeekStandings({
         summary.provisionalDeductionPoints += pts;
       } else if (rec.eventType === 'speaking') {
         summary.speakingCount += qty;
-        summary.approvedSpeakingPoints += pts;
-        summary.totalApprovedBonusPoints += pts;
-        summary.provisionalBonusPoints += pts;
       } else if (rec.eventType === 'other_bonus') {
         summary.otherBonusCount += qty;
         summary.approvedOtherBonusPoints += pts;
@@ -1041,8 +1263,20 @@ export function calculateFlexibleWeekStandings({
     // excused_absence pending also contributes 0 to provisional deduction
   }
 
+  const pConfig = resolveWeeklyParticipationConfig(config, safeWeek);
+
   // Finalize student scores
   for (const summary of Object.values(studentSummaries)) {
+    const pScore = calculateParticipationScore(summary.speakingCount, pConfig);
+    summary.approvedSpeakingPoints = pScore.bonusPoints;
+    summary.participationPenaltyPoints = pScore.penaltyPoints;
+    if (pScore.penaltyPoints > 0) {
+      summary.approvedDeductionPoints += pScore.penaltyPoints;
+      summary.provisionalDeductionPoints += pScore.penaltyPoints;
+    }
+    summary.totalApprovedBonusPoints = summary.approvedSpeakingPoints + summary.approvedOtherBonusPoints;
+
+    summary.approvedViolationDetails?.sort((a,b) => a.severity.localeCompare(b.severity) || a.categoryName.localeCompare(b.categoryName, "vi"));
     const rawOfficial =
       summary.basePoints -
       summary.approvedDeductionPoints +
@@ -1183,6 +1417,20 @@ export function calculateFlexibleWeekStandings({
   };
 }
 
+/** Old locked snapshots lack category detail; never reconstruct from mutable records. */
+export function formatWeeklyApprovedViolations(summary: FlexibleStudentWeekSummary): string {
+  if (!Array.isArray(summary.approvedViolationDetails)) return summary.totalViolationCount === 0
+    ? 'Không có vi phạm đã duyệt' : 'Bản chốt cũ chưa lưu chi tiết';
+  if (summary.approvedViolationDetails.length === 0) return summary.totalViolationCount === 0
+    ? 'Không có vi phạm đã duyệt' : 'Chưa đủ chi tiết vi phạm';
+  return summary.approvedViolationDetails.map(d => `${d.categoryName} (${d.count} lượt; −${formatFlexiblePoint(d.deductionPoints)}đ${d.severity === 'special' ? '; ĐB' : ''})`).join('; ');
+}
+
+/** Preserve historical speaking counts even if the selected rule disables new bonuses. */
+export function showWeeklySpeakingColumn(members: FlexibleStudentWeekSummary[]): boolean {
+  return members.some(m => m.speakingEnabled !== false || m.speakingCount > 0 || m.approvedSpeakingPoints !== 0);
+}
+
 export function buildFlexibleWeekLockSnapshot(params: {
   ownerUid: string;
   workspaceId: string;
@@ -1272,7 +1520,9 @@ export interface StudentFlexibleProfileAggregation {
   overview: {
     weeksCovered: number;
     totalAccumulatedScore: number;
-    averageWeeklyScore: number;
+    averageWeeklyScore: number | null;
+    scoreBasis: 'locked_weeks' | 'date_range_not_week_score';
+    unclosedWeeksWithRecords: number;
     totalViolationCount: number;
     commonViolationCount: number;
     specialViolationCount: number;
@@ -1306,33 +1556,45 @@ export interface StudentConductFilterOptions {
   customTo?: string; // YYYY-MM-DD
 }
 
+// Reports must not coerce missing/invalid weeks to week 1 (or clamp week 36 to 35).
+function reportWeek(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 35 ? value : null;
+}
+
+function reportDate(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+}
+
 function matchesTimeFilter(
   rec: FlexibleEmulationRecord,
   filter: StudentConductFilterOptions,
   semester1EndWeek: number
 ): boolean {
-  const dateStr = (rec.eventDate || '').slice(0, 10);
-  const weekNum = parseWeekNumber(rec.weekNumber || rec.weekId);
-
+  const dateStr = reportDate(rec.eventDate);
+  const weekNum = reportWeek(rec.weekNumber);
   switch (filter.mode) {
     case 'day':
-      return Boolean(filter.day) && dateStr === filter.day;
+      return dateStr !== null && dateStr === reportDate(filter.day);
     case 'week':
-      return Boolean(filter.weekNumber) && weekNum === parseWeekNumber(filter.weekNumber || 1);
+      return weekNum !== null && weekNum === reportWeek(filter.weekNumber);
     case 'month':
-      return Boolean(filter.month && dateStr.startsWith(filter.month));
+      return dateStr !== null && typeof filter.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(filter.month) && dateStr.startsWith(filter.month);
     case 'semester_1':
-      return weekNum <= semester1EndWeek;
+      return weekNum !== null && weekNum <= semester1EndWeek;
     case 'semester_2':
-      return weekNum > semester1EndWeek;
+      return weekNum !== null && weekNum > semester1EndWeek;
     case 'custom': {
-      if (filter.customFrom && dateStr && dateStr < filter.customFrom) return false;
-      if (filter.customTo && dateStr && dateStr > filter.customTo) return false;
-      return true;
+      const from = filter.customFrom ? reportDate(filter.customFrom) : null;
+      const to = filter.customTo ? reportDate(filter.customTo) : null;
+      if (!dateStr || (!from && !to) || (filter.customFrom && !from) || (filter.customTo && !to) || (from && to && from > to)) return false;
+      return (!from || dateStr >= from) && (!to || dateStr <= to);
     }
     case 'academic_year':
+      return true; // The caller supplies records of the selected workspace/year.
     default:
-      return true;
+      return false;
   }
 }
 
@@ -1447,121 +1709,67 @@ export function aggregateStudentFlexibleProfile(params: {
       b.totalDeductedPoints - a.totalDeductedPoints
   );
 
-  // Build weekly series from weeks present in filtered approved records + locked snapshots in scope
-  const lockedByWeek = new Map<number, FlexibleWeekSnapshot>();
-  for (const snap of lockedSnapshots) {
-    if (snap.status === 'locked') {
-      lockedByWeek.set(parseWeekNumber(snap.weekNumber || snap.id), snap);
+  // Score is a full-week value. Only immutable locked snapshots establish one.
+  // Day/month/custom filters select dated events, not full weeks; without a shared
+  // academic calendar we must not assign a whole week's base score to those periods.
+  const fullWeekMode = filter.mode === 'week' || filter.mode === 'semester_1' ||
+    filter.mode === 'semester_2' || filter.mode === 'academic_year';
+  const inWeekScope = (wk: number) => {
+    switch (filter.mode) {
+      case 'week': return wk === reportWeek(filter.weekNumber);
+      case 'semester_1': return wk <= semester1EndWeek;
+      case 'semester_2': return wk > semester1EndWeek;
+      case 'academic_year': return true;
+      default: return false;
     }
+  };
+  const lockedByWeek = new Map<number, FlexibleWeekSnapshot[]>();
+  if (fullWeekMode) for (const snap of lockedSnapshots) {
+    const wk = reportWeek(snap.weekNumber);
+    if (wk === null || !inWeekScope(wk) || snap.status !== 'locked') continue;
+    const list = lockedByWeek.get(wk) || [];
+    list.push(snap);
+    lockedByWeek.set(wk, list);
   }
-
-  const weekSet = new Set<number>();
-  for (const r of filteredRecords) {
-    weekSet.add(parseWeekNumber(r.weekNumber || r.weekId));
-  }
-  for (const snap of lockedSnapshots) {
-    const wk = parseWeekNumber(snap.weekNumber || snap.id);
-    if (filter.mode === 'week' && filter.weekNumber && wk !== parseWeekNumber(filter.weekNumber)) continue;
-    if (filter.mode === 'semester_1' && wk > semester1EndWeek) continue;
-    if (filter.mode === 'semester_2' && wk <= semester1EndWeek) continue;
-    if (filter.mode === 'day' || filter.mode === 'month' || filter.mode === 'custom') continue;
-    if (snap.status === 'locked' && (snap.studentSummaries?.[student.id] || snap.studentSummaries?.[student.code])) {
-      weekSet.add(wk);
-    }
-  }
-  if (filter.mode === 'week' && filter.weekNumber) {
-    weekSet.add(parseWeekNumber(filter.weekNumber));
-  }
-
-  const sortedWeeks = Array.from(weekSet).sort((a, b) => a - b);
-
-  const weeklySeries: StudentWeeklyTrendPoint[] = sortedWeeks.map((wk) => {
-    const snap = lockedByWeek.get(wk);
-    const snapSummary = snap?.studentSummaries?.[student.id] || snap?.studentSummaries?.[student.code];
-    if (snap && snapSummary && filter.mode !== 'day' && filter.mode !== 'month' && filter.mode !== 'custom') {
-      return {
-        weekNumber: wk,
-        weekLabel: buildWeekLabel(wk),
-        officialScore: snapSummary.officialScore,
-        violationCount: snapSummary.totalViolationCount,
-        commonViolationCount: snapSummary.commonViolationCount,
-        specialViolationCount: snapSummary.specialViolationCount,
-        excusedAbsenceCount: snapSummary.excusedAbsenceCount || 0,
-        unexcusedAbsenceCount: snapSummary.unexcusedAbsenceCount || 0,
-        speakingCount: snapSummary.speakingCount,
-        otherBonusCount: snapSummary.otherBonusCount,
-        deductionPoints: snapSummary.approvedDeductionPoints,
-        bonusPoints: snapSummary.totalApprovedBonusPoints,
-        isLocked: true,
-      };
-    }
-
-    const wkApproved = approvedRecords.filter((r) => parseWeekNumber(r.weekNumber || r.weekId) === wk);
-    let wkCommon = 0;
-    let wkSpecial = 0;
-    let wkExcused = 0;
-    let wkUnexcused = 0;
-    let wkDeduct = 0;
-    let wkSpeak = 0;
-    let wkSpeakPts = 0;
-    let wkOther = 0;
-    let wkOtherPts = 0;
-    for (const r of wkApproved) {
-      const qty = Math.max(1, Number(r.quantity) || 1);
-      const pts = getEffectiveApprovedPoints(r);
-      if (r.eventType === 'excused_absence') {
-        wkExcused += qty;
-      } else if (r.eventType === 'common_violation') {
-        wkCommon += qty;
-        if (isUnexcusedAbsenceRecord(r)) wkUnexcused += qty;
-        wkDeduct += pts;
-      } else if (r.eventType === 'special_violation') {
-        wkSpecial += qty;
-        wkDeduct += pts;
-      } else if (r.eventType === 'speaking') {
-        wkSpeak += qty;
-        wkSpeakPts += pts;
-      } else if (r.eventType === 'other_bonus') {
-        wkOther += qty;
-        wkOtherPts += pts;
-      }
-    }
-    const base = Number.isFinite(config.basePoints) ? config.basePoints : 100;
-    const rawScore = base - wkDeduct + wkSpeakPts + wkOtherPts;
-    const officialScore = applyScoreBounds(
-      rawScore,
-      base,
-      config.allowExceedBase !== false,
-      config.allowNegative !== false
-    );
-
-    return {
+  const weeklySeries: StudentWeeklyTrendPoint[] = [];
+  for (const [wk, snaps] of Array.from(lockedByWeek.entries()).sort((a, b) => a[0] - b[0])) {
+    // A conflicting duplicate snapshot is not a verified weekly score.
+    if (snaps.length !== 1) continue;
+    const snap = snaps[0];
+    const summary = snap.studentSummaries?.[student.id] || snap.studentSummaries?.[student.code];
+    if (!summary || (summary.studentId ? summary.studentId !== student.id : !student.code || summary.studentCode !== student.code) ||
+        !Number.isFinite(summary.officialScore)) continue;
+    weeklySeries.push({
       weekNumber: wk,
       weekLabel: buildWeekLabel(wk),
-      officialScore,
-      violationCount: wkCommon + wkSpecial,
-      commonViolationCount: wkCommon,
-      specialViolationCount: wkSpecial,
-      excusedAbsenceCount: wkExcused,
-      unexcusedAbsenceCount: wkUnexcused,
-      speakingCount: wkSpeak,
-      otherBonusCount: wkOther,
-      deductionPoints: wkDeduct,
-      bonusPoints: wkSpeakPts + wkOtherPts,
-      isLocked: false,
-    };
-  });
-
+      officialScore: summary.officialScore,
+      violationCount: summary.totalViolationCount,
+      commonViolationCount: summary.commonViolationCount,
+      specialViolationCount: summary.specialViolationCount,
+      excusedAbsenceCount: summary.excusedAbsenceCount || 0,
+      unexcusedAbsenceCount: summary.unexcusedAbsenceCount || 0,
+      speakingCount: summary.speakingCount,
+      otherBonusCount: summary.otherBonusCount,
+      deductionPoints: summary.approvedDeductionPoints,
+      bonusPoints: summary.totalApprovedBonusPoints,
+      isLocked: true,
+    });
+  }
+  const includedWeeks = new Set(weeklySeries.map(w => w.weekNumber));
+  const unclosedWeeksWithRecords = fullWeekMode ? new Set(filteredRecords
+    .filter(r => r.status === 'approved' || r.status === 'pending' || r.status === 'needs_confirmation' || r.status === 'needs_revision')
+    .map(r => reportWeek(r.weekNumber))
+    .filter((wk): wk is number => wk !== null && !includedWeeks.has(wk))).size : 0;
   const weeksCovered = weeklySeries.length;
   const totalAccumulatedScore = weeklySeries.reduce((sum, w) => sum + w.officialScore, 0);
-  const averageWeeklyScore = weeksCovered > 0 ? totalAccumulatedScore / weeksCovered : config.basePoints;
+  const averageWeeklyScore = weeksCovered > 0 ? totalAccumulatedScore / weeksCovered : null;
 
   let trendSummary: StudentFlexibleProfileAggregation['trendSummary'];
   if (weeklySeries.length < 2) {
     trendSummary = {
       direction: 'insufficient_data',
-      label: 'Chưa đủ dữ liệu so sánh nhiều tuần',
-      detail: 'Cần từ 2 tuần có dữ liệu đã duyệt trở lên để theo dõi xu hướng rèn luyện theo thời gian.',
+      label: fullWeekMode ? 'Chưa đủ dữ liệu tuần đã chốt' : 'Thống kê theo ngày sự việc',
+      detail: fullWeekMode ? 'Cần ít nhất 2 tuần đã chốt có điểm hợp lệ để so sánh. Tuần chưa chốt không được tính điểm nền.' : 'Bộ lọc ngày/tháng/tùy chọn chỉ thống kê phiếu đã duyệt theo ngày; chưa có lịch năm học để quy đổi điểm nguyên tuần.',
     };
   } else {
     const mid = Math.floor(weeklySeries.length / 2);
@@ -1606,6 +1814,8 @@ export function aggregateStudentFlexibleProfile(params: {
       weeksCovered,
       totalAccumulatedScore,
       averageWeeklyScore,
+      scoreBasis: fullWeekMode ? 'locked_weeks' : 'date_range_not_week_score',
+      unclosedWeeksWithRecords,
       totalViolationCount: commonViolationCount + specialViolationCount,
       commonViolationCount,
       specialViolationCount,
@@ -1857,6 +2067,205 @@ export function scanLegacyExcusedAbsenceViolations(
   }
 
   return results;
+}
+
+/** YEAR-03A: fail closed before the ordinary single/bulk approval transaction writes.
+ * The caller must obtain the record and week document in the SAME transaction.
+ * null means the transaction verified that the week document does not exist.
+ */
+export function validateFlexibleApprovalTransaction(
+  expected: FlexibleEmulationRecord,
+  actual: FlexibleEmulationRecord,
+  serverWeek: Pick<FlexibleWeekSnapshot, 'ownerUid' | 'workspaceId' | 'weekNumber' | 'status'> | null,
+  scope: { ownerUid: string; workspaceId: string; academicYearId: string },
+  approvedPoint: number,
+): number {
+  const validText = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+  if (![scope.ownerUid, scope.workspaceId, scope.academicYearId].every(validText)) throw new Error('Thiếu phạm vi lớp hoặc năm học.');
+  if (!expected || !actual || !validText(expected.id) || expected.id !== actual.id) throw new Error('Không khớp định danh phiếu.');
+  if (actual.ownerUid !== scope.ownerUid || actual.workspaceId !== scope.workspaceId || actual.academicYearId !== scope.academicYearId) throw new Error('Phiếu không thuộc lớp hoặc năm học hiện tại.');
+  if (!validText(actual.studentId) || !validText(actual.studentCode) || !validText(actual.classId)) throw new Error('Thiếu định danh phiếu hoặc học sinh.');
+  if (!Number.isSafeInteger(actual.weekNumber) || actual.weekNumber < 1 || actual.weekNumber > 35 || actual.weekId !== buildWeekId(actual.weekNumber)) throw new Error('Tuần của phiếu không hợp lệ.');
+  if (actual.status !== 'pending' || expected.status !== 'pending') throw new Error('Chỉ duyệt trực tiếp phiếu đang chờ duyệt; các trạng thái khác cần xử lý riêng.');
+  // Firestore server timestamps are objects; updatedAtMs and all other record fields
+  // are compared exactly, without coercing numbers or filling missing values.
+  const ignored = new Set(['createdAt', 'updatedAt']);
+  const keys = new Set([...Object.keys(expected), ...Object.keys(actual)]);
+  for (const key of keys) {
+    if (!ignored.has(key) && !Object.is(expected[key as keyof FlexibleEmulationRecord], actual[key as keyof FlexibleEmulationRecord])) throw new Error('Phiếu đã thay đổi. Hãy tải lại và kiểm tra trước khi duyệt.');
+  }
+  if (!Number.isFinite(actual.updatedAtMs) || actual.updatedAtMs < 0) throw new Error('Thiếu thời điểm cập nhật phiếu.');
+  if (serverWeek !== null) {
+    if (!serverWeek || serverWeek.ownerUid !== scope.ownerUid || serverWeek.workspaceId !== scope.workspaceId || serverWeek.weekNumber !== actual.weekNumber) throw new Error('Không khớp phạm vi bản chốt tuần.');
+    if (serverWeek.status !== 'reopened') throw new Error('Tuần đã chốt hoặc trạng thái tuần không hợp lệ.');
+  }
+  if (!['common_violation', 'special_violation', 'excused_absence', 'speaking', 'other_bonus'].includes(actual.eventType)) throw new Error('Loại phiếu không hợp lệ.');
+  if (!Number.isSafeInteger(actual.quantity) || actual.quantity < 1 || actual.quantity > 100) throw new Error('Số lượt không hợp lệ.');
+  if (!Number.isSafeInteger(actual.configVersion) || actual.configVersion < 1) throw new Error('Thiếu phiên bản quy chế của phiếu.');
+  if (actual.eventType === 'excused_absence') return 0;
+  if (typeof actual.configuredPoint !== 'number' || !Number.isFinite(actual.configuredPoint) || actual.configuredPoint < 0 || actual.configuredPoint > 10000) throw new Error('Mức điểm cấu hình của phiếu không hợp lệ.');
+  if (typeof approvedPoint !== 'number' || !Number.isFinite(approvedPoint) || approvedPoint < 0 || approvedPoint > 10000 || (actual.eventType === 'other_bonus' && approvedPoint === 0)) throw new Error('Mức điểm duyệt không hợp lệ.');
+  return approvedPoint;
+}
+
+/** YEAR-03B.1: validate a CP/KP correction against the server record and week lock. */
+export function validateFlexibleAbsenceCorrection(
+  expected: FlexibleEmulationRecord, actual: FlexibleEmulationRecord,
+  serverWeek: Pick<FlexibleWeekSnapshot, 'ownerUid' | 'workspaceId' | 'weekNumber' | 'status'> | null,
+  scope: { ownerUid: string; workspaceId: string; academicYearId: string },
+  targetType: 'excused_absence' | 'unexcused_absence', reason: string,
+  historicalConfig: FlexibleEmulationConfig | null,
+): void {
+  if (![scope.ownerUid, scope.workspaceId, scope.academicYearId, actual.id, actual.studentId, actual.studentCode, actual.classId].every(v => typeof v === 'string' && v.trim())) throw new Error('Thiếu định danh phiếu hoặc phạm vi.');
+  if (actual.ownerUid !== scope.ownerUid || actual.workspaceId !== scope.workspaceId || actual.academicYearId !== scope.academicYearId || actual.id !== expected.id) throw new Error('Sai phạm vi phiếu.');
+  if (!Number.isSafeInteger(actual.weekNumber) || actual.weekNumber < 1 || actual.weekNumber > 35 || actual.weekId !== buildWeekId(actual.weekNumber)) throw new Error('Tuần không hợp lệ.');
+  if (!['pending', 'needs_confirmation', 'approved'].includes(actual.status)) throw new Error('Trạng thái phiếu không cho phép chuyển CP/KP.');
+  for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
+    if (!['createdAt', 'updatedAt'].includes(key) && !Object.is(expected[key as keyof FlexibleEmulationRecord], actual[key as keyof FlexibleEmulationRecord])) throw new Error('Phiếu đã thay đổi. Hãy tải lại.');
+  }
+  if (!Number.isFinite(actual.updatedAtMs) || actual.updatedAtMs < 0 || !Number.isSafeInteger(actual.quantity) || actual.quantity < 1 || actual.quantity > 100 || !Number.isSafeInteger(actual.configVersion) || actual.configVersion < 1) throw new Error('Dữ liệu gốc thiếu hoặc sai định dạng.');
+  if (serverWeek !== null && (serverWeek.ownerUid !== scope.ownerUid || serverWeek.workspaceId !== scope.workspaceId || serverWeek.weekNumber !== actual.weekNumber || serverWeek.status !== 'reopened')) throw new Error('Tuần đã chốt hoặc sai phạm vi bản chốt.');
+  if (!['excused_absence', 'unexcused_absence'].includes(targetType) || typeof reason !== 'string' || !reason.trim()) throw new Error('Cần lý do xác minh CP/KP.');
+  const text = stripVietnameseDiacritics(`${actual.categoryName || ''} ${actual.originalContent || ''}`);
+  const absence = actual.eventType === 'excused_absence' || (['common_violation', 'special_violation'].includes(actual.eventType) && (['absence_needs_confirmation','cv_unexcused_absence','EXCUSED_ABSENCE'].includes(actual.categoryId) || /\b(vang|nghi hoc)\b/.test(text)));
+  if (!absence) throw new Error('Phiếu không thuộc nghiệp vụ vắng học.');
+  if (targetType === 'unexcused_absence') {
+    const criteria = historicalConfig?.commonViolations?.filter(c => c.id === 'cv_unexcused_absence' && c.active) || [];
+    if (!historicalConfig || historicalConfig.ownerUid !== scope.ownerUid || historicalConfig.workspaceId !== scope.workspaceId || !Number.isSafeInteger(historicalConfig.effectiveFromWeek) || historicalConfig.effectiveFromWeek < 1 || historicalConfig.effectiveFromWeek > actual.weekNumber || !Number.isSafeInteger(historicalConfig.version) || historicalConfig.version < 1 || criteria.length !== 1 || !Number.isFinite(criteria[0].points) || criteria[0].points < 0 || criteria[0].points * actual.quantity > 10000) throw new Error('Thiếu tiêu chí Vắng KP hợp lệ trong quy chế của tuần.');
+  }
+}
+
+/** YEAR-03B.1: never finalize while a source in this week still needs a decision. */
+export function validateFlexibleWeekCloseRecords(records: FlexibleEmulationRecord[], week: number, scope: {ownerUid: string; workspaceId: string; academicYearId: string}): void {
+  if (!Number.isSafeInteger(week) || week < 1 || week > 35 || ![scope.ownerUid, scope.workspaceId, scope.academicYearId].every(v => typeof v === 'string' && v.trim())) throw new Error('Thiếu phạm vi hoặc tuần không hợp lệ.');
+  const seen = new Set<string>();
+  for (const rec of records) {
+    if (rec.weekNumber !== week && rec.weekId !== buildWeekId(week)) continue;
+    if (rec.weekNumber !== week || rec.weekId !== buildWeekId(week) || rec.ownerUid !== scope.ownerUid || rec.workspaceId !== scope.workspaceId || rec.academicYearId !== scope.academicYearId || !rec.id || seen.has(rec.id)) throw new Error('Có phiếu sai phạm vi, sai tuần hoặc trùng ID.');
+    seen.add(rec.id);
+    if (!['approved','rejected','cancelled'].includes(rec.status)) throw new Error('Còn phiếu chờ duyệt, cần xác minh hoặc cần chỉnh sửa. Chưa thể chốt tuần.');
+    if (rec.status !== 'approved') continue;
+    if (!Number.isSafeInteger(rec.quantity) || rec.quantity < 1 || rec.quantity > 100 || !Number.isFinite(rec.approvedPoint) || rec.approvedPoint < 0 || (rec.eventType === 'excused_absence' && rec.approvedPoint !== 0)) throw new Error('Có phiếu đã duyệt với điểm hoặc số lượt không hợp lệ; cần đối chiếu.');
+  }
+}
+
+/** YEAR-04A.2: GVCN's in-session acknowledgement, not a team-leader submission.
+ * Bind the four checkboxes to the exact scope, week, rule, roster and processed records.
+ * No default completion for a team with zero records. No database write here.
+ */
+export interface FlexibleWeekCompletion {
+  key: string;
+  teams: number[];
+}
+export function buildFlexibleWeekCompletionKey(params: {
+  scope: {ownerUid: string; workspaceId: string; academicYearId: string};
+  week: number;
+  config: FlexibleEmulationConfig | null | undefined;
+  students: StudentRecord[];
+  records: FlexibleEmulationRecord[];
+  teamHistory: FlexibleTeamHistoryRecord[];
+}): string {
+  const {scope, week, config, students, records, teamHistory} = params;
+  validateFlexibleWeekCloseRecords(records, week, scope);
+  if (!config || config.ownerUid !== scope.ownerUid || config.workspaceId !== scope.workspaceId ||
+      !Number.isSafeInteger(config.version) || config.version < 1 ||
+      !Number.isSafeInteger(config.effectiveFromWeek) || config.effectiveFromWeek < 1 || config.effectiveFromWeek > week) {
+    throw new Error('Chưa có quy chế lịch sử hợp lệ.');
+  }
+  const roster = students.map(st => ({id: st.id, code: st.code, fullName: st.fullName, rosterOrder: st.rosterOrder,
+    team: resolveStudentTeamForWeek(st, week, teamHistory)})).sort((a,b) => a.id.localeCompare(b.id));
+  if (!roster.length || roster.some(st => !st.id || ![1,2,3,4].includes(st.team)) || new Set(roster.map(st=>st.id)).size !== roster.length)
+    throw new Error('Danh sách thành viên chưa hợp lệ; cần đối chiếu tổ.');
+  const relevant = records.filter(r => r.weekNumber === week || r.weekId === buildWeekId(week)).slice().sort((a,b)=>a.id.localeCompare(b.id));
+  // YEAR-04A.3: prevent an approved source from being silently dropped or assigned
+  // via a conflicting code when the locked member table is produced. Rejected and
+  // cancelled records are not scored. A legacy source with only a valid ID is
+  // still attributable; never guess a student using name or a mismatching code.
+  const approvedTypes = new Set(['common_violation', 'special_violation', 'excused_absence', 'speaking', 'other_bonus']);
+  const rosterById = new Map(roster.map(st => [st.id, st]));
+  const codes = new Map<string, number>();
+  for (const st of roster) if (typeof st.code === 'string' && st.code.trim()) codes.set(st.code, (codes.get(st.code) || 0) + 1);
+  for (const rec of relevant) {
+    if (rec.status !== 'approved') continue;
+    if (!approvedTypes.has(rec.eventType)) throw new Error('Có phiếu đã duyệt thuộc loại ghi nhận không hợp lệ; cần đối chiếu trước khi chốt.');
+    const member = rosterById.get(rec.studentId);
+    if (!member) throw new Error('Có phiếu đã duyệt không khớp thành viên trong danh sách tuần; cần đối chiếu hồ sơ trước khi chốt.');
+    if (rec.studentCode !== undefined && rec.studentCode !== '') {
+      if (typeof rec.studentCode !== 'string' || member.code !== rec.studentCode || codes.get(rec.studentCode) !== 1) {
+        throw new Error('Có phiếu đã duyệt có mã học sinh mâu thuẫn hoặc trùng mã; cần đối chiếu trước khi chốt.');
+      }
+    }
+  }
+  return stableSnapshot({scope, week, config, roster, records: relevant});
+}
+export function hasFlexibleWeekCompletion(completion: FlexibleWeekCompletion | null | undefined, key: string): boolean {
+  return !!key && !!completion && completion.key === key && Array.isArray(completion.teams) &&
+    completion.teams.length === 4 && [1,2,3,4].every(team => completion.teams.includes(team));
+}
+
+export function evaluateFlexibleRecordEligibility(
+  rec: FlexibleEmulationRecord,
+  isWeekLockedFn: (weekNumber: number) => boolean,
+  specialVerifiedMap: Record<string, boolean> = {},
+  bonusPointInputs: Record<string, string> = {}
+): { eligible: boolean; reason?: string } {
+  if (!rec) return { eligible: false, reason: 'Bản ghi không tồn tại.' };
+  if (rec.status === 'approved') return { eligible: false, reason: 'Bản ghi đã được phê duyệt trước đó.' };
+  if (rec.status === 'rejected') return { eligible: false, reason: 'Bản ghi đã bị từ chối.' };
+  if (rec.status === 'cancelled') return { eligible: false, reason: 'Bản ghi đã bị hủy.' };
+  if (rec.status === 'needs_confirmation' || rec.status === 'needs_revision') {
+    return { eligible: false, reason: 'Bản ghi thuộc diện cần xác minh hoặc cần chỉnh sửa, cần thao tác xử lý riêng.' };
+  }
+  if (isWeekLockedFn(rec.weekNumber)) {
+    return { eligible: false, reason: `Tuần ${rec.weekNumber} đã chốt điểm (khóa tuần).` };
+  }
+  if (rec.eventType === 'special_violation' && !specialVerifiedMap[rec.id]) {
+    return { eligible: false, reason: 'Vi phạm đặc biệt bắt buộc phải đánh dấu đã xác minh sự việc trước khi duyệt.' };
+  }
+  if (rec.eventType === 'other_bonus') {
+    const pts = Number(bonusPointInputs[rec.id] || rec.approvedPoint || 0);
+    if (!Number.isFinite(pts) || pts <= 0) {
+      return { eligible: false, reason: 'Chưa nhập mức điểm cộng hợp lệ (> 0) cho đề xuất điểm cộng khác.' };
+    }
+  }
+  return { eligible: true };
+}
+
+export function evaluateRoutineConfirmationEligibility(
+  rec: FlexibleEmulationRecord,
+  isWeekLockedFn: (weekNumber: number) => boolean
+): { eligible: boolean; reason?: string } {
+  if (!rec) return { eligible: false, reason: 'Bản ghi không tồn tại.' };
+  // Chỉ chấp nhận needs_confirmation. Không chấp nhận needs_revision.
+  if (rec.status !== 'needs_confirmation') {
+    return { eligible: false, reason: 'Bản ghi không ở trạng thái cần xác nhận.' };
+  }
+  if (isWeekLockedFn(rec.weekNumber)) {
+    return { eligible: false, reason: `Tuần ${rec.weekNumber} đã chốt điểm (khóa tuần).` };
+  }
+  const catId = String(rec.categoryId || '').toLowerCase();
+  const textNoAccent = stripVietnameseDiacritics(`${rec.categoryName || ''} ${rec.originalContent || ''}`);
+
+  if (
+    catId.includes('absence') ||
+    catId.includes('vang') ||
+    catId.includes('nghi') ||
+    catId.includes('absence_needs_confirmation') ||
+    textNoAccent.includes('vang') ||
+    textNoAccent.includes('nghi') ||
+    textNoAccent.includes('cp') ||
+    textNoAccent.includes('kp')
+  ) {
+    return { eligible: false, reason: 'Vắng học / chuyên cần chưa rõ CP/KP không được duyệt tự động là lỗi thường.' };
+  }
+  if (rec.eventType === 'special_violation' || catId.includes('special') || catId.includes('sp_')) {
+    return { eligible: false, reason: 'Vi phạm đặc biệt cần xác minh riêng.' };
+  }
+  if (rec.eventType === 'other_bonus' || rec.eventType === 'speaking' || rec.eventType === 'excused_absence') {
+    return { eligible: false, reason: 'Điểm cộng hoặc vắng có phép không thuộc nhóm vi phạm thường.' };
+  }
+
+  return { eligible: true };
 }
 
 export function formatFlexiblePoint(value: number, maxDecimals = 2): string {
@@ -2118,4 +2527,85 @@ export function getFlexibleStatusMeta(status: FlexibleRecordStatus): {
     case 'cancelled':
       return { label: 'Đã hủy', badgeClass: 'bg-slate-100 text-slate-500 border-slate-200' };
   }
+}
+
+/** Read-only period report. Never reconstruct a locked score from current records or roster. */
+export function aggregateFlexibleTeamPeriod(params: {
+  snapshots: FlexibleWeekSnapshot[]; records: FlexibleEmulationRecord[];
+  scope: {ownerUid: string; workspaceId: string; academicYearId: string};
+  mode: 'month' | 'semester_1' | 'semester_2' | 'academic_year';
+  month?: string; semester1EndWeek?: number;
+}) {
+  const {scope, mode, month, semester1EndWeek} = params;
+  const monthly = mode === 'month';
+  const validFilter = monthly ? /^\d{4}-(0[1-9]|1[0-2])$/.test(month || '') : mode === 'academic_year' || (Number.isInteger(semester1EndWeek) && semester1EndWeek! >= 1 && semester1EndWeek! < 35);
+  const rows = [1,2,3,4].map(teamId => ({teamId, weeks: 0, memberWeeks: 0, totalScore: 0, averageScore: null as number|null, common: 0, special: 0, excused: 0, deduction: 0, speaking: 0, speakingPoints: 0, otherPoints: 0, recordCount: 0}));
+  const excludedWeeks: number[] = [], includedWeeks: number[] = [];
+  let excludedRecords = 0;
+  if (!validFilter) return {rows, includedWeeks, excludedWeeks, excludedRecords, validFilter};
+  const inScope = (w: number) => mode === 'academic_year' || (mode === 'semester_1' ? w <= semester1EndWeek! : w > semester1EndWeek!);
+  if (!monthly) {
+    const grouped = new Map<number, FlexibleWeekSnapshot[]>();
+    for (const s of params.snapshots) {
+      const w = reportWeek(s.weekNumber);
+      if (w === null || !inScope(w) || s.ownerUid !== scope.ownerUid || s.workspaceId !== scope.workspaceId) continue;
+      grouped.set(w, [...(grouped.get(w) || []), s]);
+    }
+    for (const [w, snaps] of [...grouped].sort((a,b)=>a[0]-b[0])) {
+      const s = snaps[0];
+      if (snaps.length !== 1 || s.status !== 'locked' || !Array.isArray(s.teamStats) || s.teamStats.length !== 4 || new Set(s.teamStats.map(t=>t.teamId)).size !== 4 || s.teamStats.some(t=>!rows.some(r=>r.teamId===t.teamId) || !Number.isSafeInteger(t.memberCount) || t.memberCount < 0 || !Number.isFinite(t.totalOfficialScore) || (t.memberCount===0 && t.totalOfficialScore!==0) || ![t.commonViolationCount,t.specialViolationCount,t.excusedAbsenceCount,t.speakingCount].every(v=>Number.isSafeInteger(v)&&v>=0) || ![t.totalDeductionPoints,t.totalSpeakingPoints,t.totalOtherBonusPoints].every(v=>Number.isFinite(v)&&v>=0))) { excludedWeeks.push(w); continue; }
+      includedWeeks.push(w);
+      for (const t of s.teamStats) {
+        const r = rows[t.teamId-1];
+        if (t.memberCount>0) r.weeks++;
+        r.memberWeeks += t.memberCount; r.totalScore += t.totalOfficialScore;
+        r.common += t.commonViolationCount; r.special += t.specialViolationCount; r.excused += t.excusedAbsenceCount;
+        r.deduction += t.totalDeductionPoints; r.speaking += t.speakingCount; r.speakingPoints += t.totalSpeakingPoints; r.otherPoints += t.totalOtherBonusPoints;
+      }
+    }
+    for (const r of rows) if (r.memberWeeks>0) r.averageScore=r.totalScore/r.memberWeeks;
+  } else {
+    const grouped = new Map<string, FlexibleEmulationRecord[]>();
+    for (const rec of params.records) {
+      if (rec.ownerUid!==scope.ownerUid || rec.workspaceId!==scope.workspaceId || rec.academicYearId!==scope.academicYearId) continue;
+      if (!rec.id) { if(rec.status==='approved') excludedRecords++; continue; }
+      grouped.set(rec.id,[...(grouped.get(rec.id)||[]),rec]);
+    }
+    for (const copies of grouped.values()) {
+      const rec = copies[0];
+      if (!copies.some(x=>x.status==='approved' && reportDate(x.eventDate)?.startsWith(month!))) continue;
+      if (copies.some(x=>stableSnapshot(x)!==stableSnapshot(rec))) { excludedRecords++; continue; }
+      const r=rows.find(x=>x.teamId===rec.teamId);
+      if (!r || !Number.isSafeInteger(rec.quantity) || rec.quantity<=0 || !['common_violation','special_violation','excused_absence','speaking','other_bonus'].includes(rec.eventType) || (rec.eventType!=='excused_absence' && (!Number.isFinite(rec.approvedPoint)||rec.approvedPoint<0))) { excludedRecords++; continue; }
+      r.recordCount++;
+      if(rec.eventType==='common_violation') {r.common+=rec.quantity;r.deduction+=rec.approvedPoint;}
+      if(rec.eventType==='special_violation') {r.special+=rec.quantity;r.deduction+=rec.approvedPoint;}
+      if(rec.eventType==='excused_absence') r.excused+=rec.quantity;
+      if(rec.eventType==='speaking') {r.speaking+=rec.quantity;r.speakingPoints+=rec.approvedPoint;}
+      if(rec.eventType==='other_bonus') r.otherPoints+=rec.approvedPoint;
+    }
+  }
+  return {rows, includedWeeks, excludedWeeks, excludedRecords, validFilter};
+}
+
+// YEAR-05A: presentation policy only; existing permission checks remain mandatory.
+export type EmulationMenuMode = 'abc' | 'flexible_points' | 'unknown';
+export function resolveEmulationMenuMode(input: {
+  verified: boolean; ownerUid: string; workspaceId: string;
+  current: unknown; hasHistory?: boolean;
+}): EmulationMenuMode {
+  if (!input.verified || !input.ownerUid || !input.workspaceId) return 'unknown';
+  if (input.current === null) return input.hasHistory ? 'unknown' : 'abc';
+  if (!input.current || typeof input.current !== 'object') return 'unknown';
+  const c = input.current as Record<string, unknown>;
+  if (c.ownerUid !== input.ownerUid || c.workspaceId !== input.workspaceId) return 'unknown';
+  return c.emulationMethod === 'abc' || c.emulationMethod === 'flexible_points' ? c.emulationMethod : 'unknown';
+}
+const ABC_MENU_TABS = new Set(['emulation_standards', 'discipline', 'team_emulation', 'semester_emulation', 'emulation_history']);
+const FLEX_MENU_TABS = new Set(['flexible_entry', 'flexible_standings', 'flexible_student_profile', 'monitor_emulation']);
+export function isEmulationMenuTabVisible(tab: string, mode: EmulationMenuMode, teacherHistoryAccess = false): boolean {
+  if (teacherHistoryAccess && mode !== 'unknown') return true;
+  if (ABC_MENU_TABS.has(tab)) return mode === 'abc';
+  if (FLEX_MENU_TABS.has(tab)) return mode === 'flexible_points';
+  return true;
 }

@@ -97,7 +97,7 @@ service cloud.firestore {
     function officerCanCreateTicketType(userId, workspaceId, ticketType, roleId) {
       return officerHasRole(userId, workspaceId, roleId) && (
         (roleId == 'lop_truong' && (ticketType in ['diem_danh', 'ne_nep'])) ||
-        (roleId == 'lop_pho_lao_dong' && ticketType == 'ne_nep') ||
+        (roleId == 'lop_pho_lao_dong' && (ticketType == 'ne_nep' || ticketType == 'lich_truc_nhat' || ticketType == 'kiem_tra_ve_sinh')) ||
         ((roleId in ['to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4']) && (ticketType in ['diem_danh', 'ne_nep'])) ||
         (roleId == 'thu_quy' && ticketType == 'thu_chi') ||
         (roleId == 'bi_thu' && ticketType == 'chi_doan')
@@ -194,9 +194,9 @@ service cloud.firestore {
 
     function isValidTicket(data, userId) {
       return data.keys().hasAll(['ownerUid', 'type', 'typeLabel', 'studentName', 'category', 'date', 'description', 'submittedByRole', 'submittedByTitle', 'submittedByUid', 'status', 'version', 'createdAtMs', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'type', 'typeLabel', 'studentId', 'studentName', 'category', 'emulationGroup', 'criterionId', 'criterionText', 'suggestedGrade', 'evidence', 'weekLabel', 'amount', 'date', 'description', 'submittedByRole', 'submittedByTitle', 'submittedByUid', 'status', 'version', 'approvalId', 'batchApprovalId', 'reviewedByTeacher', 'reviewedByUid', 'reviewedAtMs', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'type', 'typeLabel', 'studentId', 'studentName', 'category', 'emulationGroup', 'criterionId', 'criterionText', 'suggestedGrade', 'evidence', 'weekLabel', 'amount', 'date', 'description', 'submittedByRole', 'submittedByTitle', 'submittedByUid', 'status', 'version', 'approvalId', 'batchApprovalId', 'reviewedByTeacher', 'reviewedByUid', 'reviewedAtMs', 'scheduleData', 'hygieneData', 'session', 'totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'unverifiedCount', 'unknownCount', 'attendanceDetails', 'createdAtMs', 'createdAt', 'updatedAt']) &&
         hasValidOwnerAndTimestamps(data, userId) &&
-        data.type in ['diem_danh', 'ne_nep', 'thu_chi', 'chi_doan', 'hoc_tap'] &&
+        data.type in ['diem_danh', 'ne_nep', 'thu_chi', 'chi_doan', 'hoc_tap', 'lich_truc_nhat', 'kiem_tra_ve_sinh'] &&
         data.typeLabel is string && data.typeLabel.size() <= 100 &&
         (!('studentId' in data) || data.studentId == null || (data.studentId is string && data.studentId.size() <= 64)) &&
         data.studentName is string && data.studentName.size() <= 200 &&
@@ -220,6 +220,17 @@ service cloud.firestore {
         (!('reviewedByTeacher' in data) || (data.reviewedByTeacher is string && data.reviewedByTeacher.size() <= 120)) &&
         (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
         (!('reviewedAtMs' in data) || data.reviewedAtMs is number) &&
+        (!('scheduleData' in data) || data.scheduleData is map) &&
+        (!('hygieneData' in data) || data.hygieneData is map) &&
+        (!('session' in data) || data.session in ['Sáng', 'Chiều']) &&
+        (!('totalStudents' in data) || data.totalStudents is number) &&
+        (!('presentCount' in data) || data.presentCount is number) &&
+        (!('excusedCount' in data) || data.excusedCount is number) &&
+        (!('unexcusedCount' in data) || data.unexcusedCount is number) &&
+        (!('lateCount' in data) || data.lateCount is number) &&
+        (!('unverifiedCount' in data) || data.unverifiedCount is number) &&
+        (!('unknownCount' in data) || data.unknownCount is number) &&
+        (!('attendanceDetails' in data) || data.attendanceDetails is list) &&
         data.createdAtMs is number;
     }
 
@@ -241,7 +252,7 @@ service cloud.firestore {
 
     function isValidAttendanceRecord(data, userId) {
       return data.keys().hasAll(['ownerUid', 'date', 'session', 'totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'absentSummary', 'recordedBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'date', 'session', 'totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'absentSummary', 'recordedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'date', 'session', 'totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'absentSummary', 'recordedBy', 'details', 'weekLabel', 'sourceTicketId', 'createdAt', 'updatedAt']) &&
         hasValidOwnerAndTimestamps(data, userId) &&
         data.date is string && data.date.size() <= 30 &&
         data.session in ['Sáng', 'Chiều'] &&
@@ -251,7 +262,10 @@ service cloud.firestore {
         data.unexcusedCount is number &&
         data.lateCount is number &&
         data.absentSummary is string && data.absentSummary.size() <= 2000 &&
-        data.recordedBy is string && data.recordedBy.size() <= 120;
+        data.recordedBy is string && data.recordedBy.size() <= 120 &&
+        (!('details' in data) || data.details is list) &&
+        (!('weekLabel' in data) || (data.weekLabel is string && data.weekLabel.size() <= 40)) &&
+        (!('sourceTicketId' in data) || data.sourceTicketId == null || (data.sourceTicketId is string && data.sourceTicketId.size() <= 100));
     }
 
     function isValidClassPlan(data, userId) {
@@ -275,6 +289,23 @@ service cloud.firestore {
         data.participantCount is number &&
         (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
         data.status is string && data.status.size() <= 50 &&
+        data.createdAtMs is number;
+    }
+
+    function isValidClassMemory(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'title', 'date', 'category', 'story', 'pinned', 'createdByName', 'createdByRole', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'title', 'date', 'category', 'story', 'highlightTag', 'albumUrl', 'thumbnailDataUrl', 'pinned', 'createdByName', 'createdByRole', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+        data.date is string && data.date.size() <= 30 &&
+        data.category in ['Sự kiện lớp', 'Hoạt động Đoàn - Hội', 'Học tập & Thi đua', 'Dã ngoại & Ngoại khóa', 'Khoảnh khắc đáng nhớ'] &&
+        data.story is string && data.story.size() > 0 && data.story.size() <= 3000 &&
+        (!('highlightTag' in data) || (data.highlightTag is string && data.highlightTag.size() <= 100)) &&
+        (!('albumUrl' in data) || (data.albumUrl is string && data.albumUrl.size() <= 500)) &&
+        (!('thumbnailDataUrl' in data) || (data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 185000)) &&
+        data.pinned is bool &&
+        data.createdByName is string && data.createdByName.size() <= 150 &&
+        data.createdByRole is string && data.createdByRole.size() <= 60 &&
         data.createdAtMs is number;
     }
 
@@ -355,6 +386,33 @@ service cloud.firestore {
         data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 52 &&
         data.weekLabel is string && data.weekLabel.size() <= 40 &&
         data.drafts is map;
+    }
+
+    function isValidLaborScheduleDraft(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'weekLabel', 'draftData', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'weekLabel', 'draftData', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.weekLabel is string && data.weekLabel.size() <= 40 &&
+        data.draftData is map;
+    }
+
+    function isValidLaborHygieneDraft(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'weekLabel', 'dayLabel', 'sessionLabel', 'draftData', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'weekLabel', 'dayLabel', 'sessionLabel', 'draftData', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.weekLabel is string && data.weekLabel.size() <= 40 &&
+        data.dayLabel is string && data.dayLabel.size() <= 30 &&
+        data.sessionLabel is string && data.sessionLabel.size() <= 30 &&
+        data.draftData is map;
+    }
+
+    function isValidMonitorAttendanceDraft(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'date', 'session', 'draftData', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'date', 'session', 'draftData', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.date is string && data.date.size() <= 30 &&
+        data.session is string && data.session.size() <= 20 &&
+        data.draftData is map;
     }
 
     function isValidEmulationAdjustmentLog(data, userId) {
@@ -566,6 +624,33 @@ service cloud.firestore {
         data.actorEmail is string && data.actorEmail.size() <= 200 &&
         data.timestampMs is number &&
         data.createdAt is timestamp;
+    }
+
+    function isValidRosterBaseline(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'workspaceId', 'academicYearId', 'academicYearStart', 'academicYearEnd', 'studentsCount', 'studentsSnapshot', 'version', 'confirmedBy', 'confirmedAt', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.workspaceId is string && data.workspaceId.size() > 0 && data.workspaceId.size() <= 64 &&
+        data.academicYearId is string && data.academicYearId.size() > 0 && data.academicYearId.size() <= 64 &&
+        data.academicYearStart is string && data.academicYearStart.size() <= 30 &&
+        data.academicYearEnd is string && data.academicYearEnd.size() <= 30 &&
+        data.studentsCount is number && data.studentsCount >= 0 && data.studentsCount <= 500 &&
+        data.studentsSnapshot is list && data.studentsSnapshot.size() <= 500 &&
+        data.version is number && data.version >= 1 &&
+        data.confirmedBy is string && data.confirmedBy.size() <= 120 &&
+        data.confirmedAt is string && data.confirmedAt.size() <= 60;
+    }
+
+    function isValidRosterEvent(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'workspaceId', 'academicYearId', 'studentId', 'studentCode', 'eventType', 'effectiveDate', 'version', 'persistedAt', 'createdAt', 'updatedAt']) &&
+        hasValidOwnerAndTimestamps(data, userId) &&
+        data.workspaceId is string && data.workspaceId.size() > 0 && data.workspaceId.size() <= 64 &&
+        data.academicYearId is string && data.academicYearId.size() > 0 && data.academicYearId.size() <= 64 &&
+        data.studentId is string && data.studentId.size() > 0 && data.studentId.size() <= 64 &&
+        data.studentCode is string && data.studentCode.size() > 0 && data.studentCode.size() <= 64 &&
+        data.eventType in ['enrolled', 'transferred_in', 'transferred_out', 'dropped_out', 'returned', 'team_changed'] &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 30 &&
+        data.version is number && data.version >= 1 &&
+        data.persistedAt is string && data.persistedAt.size() <= 60;
     }
 
     function isValidPedagogicalObservation(data, userId) {
@@ -1083,6 +1168,17 @@ service cloud.firestore {
           allow update, delete: if false;
         }
 
+        // ROSTER-FAST-02B.3: fail closed until emulator and revision protocol pass.
+        match /roster_baselines/{baselineId} {
+          allow get, list: if isApprovedTeacher(userId);
+          allow create, update, delete: if false;
+        }
+
+        match /roster_events/{eventId} {
+          allow get, list: if isApprovedTeacher(userId);
+          allow create, update, delete: if false;
+        }
+
         match /permission_audit_logs/{logId} {
           allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(logId) && isApprovedTeacher(userId);
           allow list: if isApprovedTeacher(userId);
@@ -1145,7 +1241,8 @@ service cloud.firestore {
                 resource.data.submittedByUid == request.auth.uid ||
                 (officerHasRole(userId, workspaceId, 'lop_truong') && resource.data.type == 'diem_danh') ||
                 (officerHasRole(userId, workspaceId, 'thu_quy') && resource.data.type == 'thu_chi') ||
-                (officerHasRole(userId, workspaceId, 'bi_thu') && resource.data.type == 'chi_doan')
+                (officerHasRole(userId, workspaceId, 'bi_thu') && resource.data.type == 'chi_doan') ||
+                (officerHasRole(userId, workspaceId, 'lop_pho_lao_dong') && resource.data.type == 'lich_truc_nhat')
               )
             )
           );
@@ -1155,7 +1252,8 @@ service cloud.firestore {
                 resource.data.submittedByUid == request.auth.uid ||
                 (officerHasRole(userId, workspaceId, 'lop_truong') && resource.data.type == 'diem_danh') ||
                 (officerHasRole(userId, workspaceId, 'thu_quy') && resource.data.type == 'thu_chi') ||
-                (officerHasRole(userId, workspaceId, 'bi_thu') && resource.data.type == 'chi_doan')
+                (officerHasRole(userId, workspaceId, 'bi_thu') && resource.data.type == 'chi_doan') ||
+                (officerHasRole(userId, workspaceId, 'lop_pho_lao_dong') && resource.data.type == 'lich_truc_nhat')
               )
             );
           allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(ticketId) &&
@@ -1224,7 +1322,7 @@ service cloud.firestore {
             incoming().ownerUid == existing().ownerUid &&
             incoming().createdAt == existing().createdAt &&
             incoming().updatedAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'absentSummary', 'recordedBy', 'updatedAt']);
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalStudents', 'presentCount', 'excusedCount', 'unexcusedCount', 'lateCount', 'absentSummary', 'recordedBy', 'details', 'weekLabel', 'updatedAt']);
         }
 
         match /plans/{planId} {
@@ -1265,6 +1363,26 @@ service cloud.firestore {
             incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'participantCount', 'description', 'status', 'updatedAt']);
           allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(activityId) && isApprovedTeacher(userId);
+        }
+
+        match /class_memories/{memoryId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(memoryId) && (
+            isApprovedTeacher(userId) ||
+            isWorkspaceOfficer(userId, workspaceId)
+          );
+          allow list: if isApprovedTeacher(userId) || isWorkspaceOfficer(userId, workspaceId);
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(memoryId) && isApprovedTeacher(userId) &&
+            parentUserExists(userId) &&
+            isValidClassMemory(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(memoryId) && isApprovedTeacher(userId) &&
+            isValidClassMemory(incoming(), userId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'date', 'category', 'story', 'highlightTag', 'albumUrl', 'thumbnailDataUrl', 'pinned', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(memoryId) && isApprovedTeacher(userId);
         }
 
         match /scores/{scoreId} {
@@ -1365,6 +1483,102 @@ service cloud.firestore {
             incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly(['drafts', 'weekLabel', 'updatedAt']);
           allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekDocId) && isApprovedTeacher(userId);
+        }
+
+        match /labor_schedule_drafts/{weekDocId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekDocId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          );
+          allow list: if isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong');
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekDocId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          ) &&
+            parentUserExists(userId) &&
+            isValidLaborScheduleDraft(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekDocId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          ) &&
+            isValidLaborScheduleDraft(incoming(), userId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().weekLabel == existing().weekLabel &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['draftData', 'weekLabel', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(weekDocId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          );
+        }
+
+        match /labor_hygiene_drafts/{draftId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          );
+          allow list: if isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong');
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          ) &&
+            parentUserExists(userId) &&
+            isValidLaborHygieneDraft(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          ) &&
+            isValidLaborHygieneDraft(incoming(), userId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().weekLabel == existing().weekLabel &&
+            incoming().dayLabel == existing().dayLabel &&
+            incoming().sessionLabel == existing().sessionLabel &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['draftData', 'weekLabel', 'dayLabel', 'sessionLabel', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_pho_lao_dong')
+          );
+        }
+
+        match /monitor_attendance_drafts/{draftId} {
+          allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong')
+          );
+          allow list: if isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong');
+          allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong')
+          ) &&
+            parentUserExists(userId) &&
+            isValidMonitorAttendanceDraft(incoming(), userId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong')
+          ) &&
+            isValidMonitorAttendanceDraft(incoming(), userId) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().date == existing().date &&
+            incoming().session == existing().session &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['draftData', 'date', 'session', 'updatedAt']);
+          allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(draftId) && (
+            isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong')
+          );
         }
 
         match /emulation_adjustments/{adjId} {
@@ -1492,9 +1706,10 @@ service cloud.firestore {
         match /flexible_emulation_config/{configId} {
           allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) && (
             isApprovedTeacher(userId) ||
-            officerHasAnyTeamLeaderRole(userId, workspaceId)
+            officerHasAnyTeamLeaderRole(userId, workspaceId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong')
           );
-          allow list: if isApprovedTeacher(userId) || officerHasAnyTeamLeaderRole(userId, workspaceId);
+          allow list: if isApprovedTeacher(userId) || officerHasAnyTeamLeaderRole(userId, workspaceId) || officerHasRole(userId, workspaceId, 'lop_truong');
           allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) &&
             isApprovedTeacher(userId) &&
             parentUserExists(userId) &&
@@ -1511,39 +1726,118 @@ service cloud.firestore {
           allow delete: if isValidId(userId) && isValidId(workspaceId) && isValidId(configId) && isApprovedTeacher(userId);
         }
 
+        // ZIP141B: one durable, non-scoring packet per team/week.
+        function weeklyPacketId(weekId, teamId) {
+          return weekId + '_t' + string(teamId);
+        }
+        function packetWeekOpen(weekId) {
+          let weekPath = /databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/flexible_emulation_weeks/$(weekId);
+          return !exists(weekPath) || get(weekPath).data.status != 'locked';
+        }
+        function packetAllowsOfficerEntry(data) {
+          let packetPath = /databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/flexible_emulation_team_packets/$(weeklyPacketId(data.weekId, data.teamId));
+          return !exists(packetPath) || get(packetPath).data.status in ['returned', 'monitor_requested_revision'];
+        }
+        match /flexible_emulation_team_packets/{packetId} {
+          function validPacket(data) {
+            return data.keys().hasAll(['ownerUid','workspaceId','academicYearId','weekNumber','weekId','teamId','status','revision','recordIds','contentDigest','noEvents','submittedByUid','reviewedByUid','reviewNote','createdAt','updatedAt']) &&
+              data.keys().hasOnly(['ownerUid','workspaceId','academicYearId','weekNumber','weekId','teamId','status','revision','recordIds','contentDigest','noEvents','submittedByUid','reviewedByUid','reviewNote','createdAt','updatedAt']) &&
+              data.ownerUid == userId && data.workspaceId == workspaceId &&
+              data.academicYearId is string && data.academicYearId.size() > 0 && data.academicYearId.size() <= 80 &&
+              data.weekNumber is int && data.weekNumber >= 1 && data.weekNumber <= 35 &&
+              data.weekId == 'week_' + string(data.weekNumber) &&
+              data.teamId is int && data.teamId >= 1 && data.teamId <= 4 &&
+              packetId == weeklyPacketId(data.weekId,data.teamId) &&
+              data.status in ['submitted','monitor_reviewed','monitor_requested_revision','returned','approved','prechecked'] &&
+              data.revision is int && data.revision >= 1 &&
+              data.recordIds is list && data.recordIds.size() <= 300 && data.recordIds.toSet().size() == data.recordIds.size() &&
+              data.contentDigest is string && data.contentDigest.matches('^[0-9a-f]{64}$') &&
+              data.noEvents is bool && data.noEvents == (data.recordIds.size() == 0) &&
+              data.submittedByUid is string && data.submittedByUid.size() > 0 && data.submittedByUid.size() <= 128 &&
+              data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+              data.reviewNote is string && data.reviewNote.size() <= 600 &&
+              data.createdAt is timestamp && data.updatedAt == request.time;
+          }
+          function isPacketLeader(data) {
+            return officerHasAnyTeamLeaderRole(userId,workspaceId) &&
+              officerMembership().assignedTeam == data.teamId &&
+              ('to_truong_' + string(data.teamId)) in officerMembership().roles;
+          }
+          function submission(data) {
+            return (isPacketLeader(data) || isApprovedTeacher(userId)) && data.status == 'submitted' &&
+              data.submittedByUid == request.auth.uid && data.reviewedByUid == '' && data.reviewNote == '';
+          }
+          function reviewOnly() {
+            return incoming().diff(existing()).affectedKeys().hasOnly(['status','reviewedByUid','reviewNote','updatedAt']) &&
+              incoming().reviewedByUid == request.auth.uid &&
+              (!incoming().status in ['returned', 'monitor_requested_revision'] || incoming().reviewNote.size() > 0);
+          }
+          allow get: if isValidId(packetId) && (
+            isApprovedTeacher(userId) || officerHasRole(userId,workspaceId,'lop_truong') ||
+            (officerHasAnyTeamLeaderRole(userId,workspaceId) && packetId.matches('^week_[0-9]{1,2}_t' + string(officerMembership().assignedTeam) + '$'))
+          );
+          allow list: if false;
+          allow create: if isValidId(packetId) && validPacket(incoming()) && packetWeekOpen(incoming().weekId) &&
+            submission(incoming()) && incoming().revision == 1 && incoming().createdAt == request.time;
+          allow update: if isValidId(packetId) && validPacket(incoming()) && packetWeekOpen(incoming().weekId) &&
+            incoming().createdAt == existing().createdAt && incoming().academicYearId == existing().academicYearId &&
+            (
+              (existing().status in ['returned', 'monitor_requested_revision'] && submission(incoming()) && incoming().revision == existing().revision + 1) ||
+              (reviewOnly() && (
+                (officerHasRole(userId,workspaceId,'lop_truong') && existing().submittedByUid != request.auth.uid &&
+                  existing().status == 'submitted' && incoming().status in ['monitor_reviewed','monitor_requested_revision','prechecked','returned']) ||
+                (isApprovedTeacher(userId) && existing().status in ['submitted','monitor_reviewed','monitor_requested_revision','returned','prechecked','approved'] && incoming().status in ['approved','returned','monitor_reviewed','monitor_requested_revision'])
+              ))
+            );
+          allow delete: if false;
+        }
+
         match /flexible_emulation_records/{recordId} {
           allow get: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) && (
             isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong') ||
             (
               officerHasAnyTeamLeaderRole(userId, workspaceId) &&
               resource != null &&
               resource.data.teamId == officerMembership().assignedTeam
             )
           );
-          allow list: if isApprovedTeacher(userId) || (
+          allow list: if isApprovedTeacher(userId) ||
+            officerHasRole(userId, workspaceId, 'lop_truong') || (
             officerHasAnyTeamLeaderRole(userId, workspaceId) &&
             resource.data.teamId == officerMembership().assignedTeam
           );
+          // TD-FAST-RECOVERY-03: one membership read and one canonical student read.
+          // Do not expose the parent teacher document or weaken the shared schema.
+          function officerCanCreateFlexibleRecord(data) {
+            let member = get(/databases/$(database)/documents/officer_memberships/$(request.auth.uid)).data;
+            let student = get(/databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/students/$(data.studentCode)).data;
+            return member.active == true &&
+              member.teacherUid == userId && member.workspaceId == workspaceId &&
+              data.teamId == member.assignedTeam &&
+              ((data.teamId == 1 && data.submittedByRole == 'to_truong_1') ||
+               (data.teamId == 2 && data.submittedByRole == 'to_truong_2') ||
+               (data.teamId == 3 && data.submittedByRole == 'to_truong_3') ||
+               (data.teamId == 4 && data.submittedByRole == 'to_truong_4')) &&
+              data.submittedByRole in member.roles &&
+              data.studentId == data.studentCode &&
+              student.team == member.assignedTeam &&
+              data.submittedByUid == request.auth.uid &&
+              data.status in ['pending', 'needs_confirmation'] &&
+              packetAllowsOfficerEntry(data) &&
+              data.approvedPoint == 0 && data.approvedBy == '' &&
+              data.approvedByUid == '' && data.approvedAtMs == 0 &&
+              (!('source' in data) || data.source == 'team_leader_entry') &&
+              (!('attendanceRefId' in data) || data.attendanceRefId == '') &&
+              (data.eventType != 'other_bonus' || data.configuredPoint == 0);
+          }
           allow create: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) &&
             parentUserExists(userId) &&
             isValidFlexibleEmulationRecord(incoming(), userId, workspaceId) &&
             incoming().createdAt == request.time &&
             incoming().updatedAt == request.time &&
-            (
-              isApprovedTeacher(userId) ||
-              (
-                officerHasAnyTeamLeaderRole(userId, workspaceId) &&
-                incoming().teamId == officerMembership().assignedTeam &&
-                incoming().submittedByUid == request.auth.uid &&
-                incoming().status in ['pending', 'needs_confirmation'] &&
-                incoming().approvedPoint == 0 &&
-                incoming().approvedBy == '' &&
-                incoming().approvedByUid == '' &&
-                incoming().approvedAtMs == 0 &&
-                exists(/databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/students/$(incoming().studentCode)) &&
-                get(/databases/$(database)/documents/users/$(userId)/workspaces/$(workspaceId)/students/$(incoming().studentCode)).data.team == officerMembership().assignedTeam
-              )
-            );
+            (isApprovedTeacher(userId) ||
+              (isSignedIn() && officerCanCreateFlexibleRecord(incoming())));
           allow update: if isValidId(userId) && isValidId(workspaceId) && isValidId(recordId) &&
             isValidFlexibleEmulationRecord(incoming(), userId, workspaceId) &&
             incoming().ownerUid == existing().ownerUid &&
@@ -1556,6 +1850,7 @@ service cloud.firestore {
               isApprovedTeacher(userId) ||
               (
                 officerHasAnyTeamLeaderRole(userId, workspaceId) &&
+                packetAllowsOfficerEntry(existing()) &&
                 existing().submittedByUid == request.auth.uid &&
                 existing().teamId == officerMembership().assignedTeam &&
                 incoming().teamId == existing().teamId &&

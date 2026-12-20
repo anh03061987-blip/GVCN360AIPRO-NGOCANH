@@ -1,4 +1,4 @@
-import {
+import type {
   Grade12Profile,
   OfficialTt22Level,
   ParentMessagePurposeId,
@@ -12,6 +12,7 @@ import {
   SubjectScoreRecord as SubjectScore,
   TicketRecord as Ticket,
   WeeklySnapshot,
+  FlexibleWeekSnapshot,
 } from '../types/gvcn';
 import { getVneduScoreDocId } from './vneduScoreImport';
 
@@ -243,6 +244,8 @@ export interface StudentSemesterScoreSummary {
 }
 
 export interface StudentEmulationSummary {
+  mode?: 'abc' | 'flexible_points' | 'unknown';
+  averageScore?: number | null;
   totalLockedWeeks: number;
   countA: number;
   countB: number;
@@ -307,6 +310,11 @@ export interface BuildEvidenceParams {
   activeSubjectName: string;
   subjectScores: Record<string, SubjectScore>;
   weeklySnapshots: WeeklySnapshot[];
+  emulationMode?: 'abc' | 'flexible_points' | 'unknown';
+  flexibleWeekSnapshots?: FlexibleWeekSnapshot[];
+  evidenceOwnerUid?: string;
+  evidenceWorkspaceId?: string;
+  semester1EndWeek?: number;
   tickets: Ticket[];
   grade12Profiles: Record<string, Grade12Profile>;
   observation?: PedagogicalObservationRecord | null;
@@ -315,10 +323,8 @@ export interface BuildEvidenceParams {
 function matchesSemesterLabel(snapshotSemester: string | undefined, target: PedagogicalSemester): boolean {
   const norm = normalizeVietnameseText(snapshotSemester || '');
   if (target === 'Cả năm') return true;
-  if (target === 'Học kỳ I') {
-    return !norm || norm.includes('hoc ky 1') || norm.includes('hoc ky i') || norm === 'hk1' || norm === 'hk i';
-  }
-  return norm.includes('hoc ky 2') || norm.includes('hoc ky ii') || norm === 'hk2' || norm === 'hk ii';
+  if (target === 'Học kỳ I') return ['hoc ky 1','hoc ky i','hk1','hk i'].includes(norm);
+  return ['hoc ky 2','hoc ky ii','hk2','hk ii'].includes(norm);
 }
 
 function ticketBelongsToStudent(ticket: Ticket, student: Student): boolean {
@@ -428,14 +434,16 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
   let countB = 0;
   let countC = 0;
   const weekDetails: string[] = [];
-  for (const snap of weeklySnapshots) {
+  const mode = params.emulationMode ?? 'abc'; // legacy test fixtures explicitly use ABC by default
+  for (const snap of mode === 'abc' ? weeklySnapshots : []) {
+    if (params.emulationMode && (!Number.isInteger(snap.weekNumber) || snap.weekNumber < 1 || snap.weekNumber > 35 || !Number.isFinite(snap.lockedAtMs) || snap.lockedAtMs <= 0 || weeklySnapshots.filter(s=>s.weekNumber===snap.weekNumber).length !== 1)) continue;
     if (isTestRecordText(snap.weekLabel) || isTestRecordText(snap.semesterLabel)) {
       excludedTestCount += 1;
       continue;
     }
     if (!matchesSemesterLabel(snap.semesterLabel, semester)) continue;
     const rec = snap.records?.[studentCode];
-    if (!rec) continue;
+    if (!rec || (params.emulationMode && rec.studentCode !== studentCode)) continue;
     if (isTestRecordText(rec.note)) {
       excludedTestCount += 1;
       continue;
@@ -447,7 +455,28 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
       `${snap.weekLabel}: ${rec.rank}${rec.note ? ` (${stripSensitiveIdentifiers(rec.note)})` : ''}`,
     );
   }
-  const totalLockedWeeks = countA + countB + countC;
+  // Frozen 360 snapshots only: no current rule recalculation, no provisional scores.
+  const scores: number[] = [];
+  if (mode === 'flexible_points' && params.evidenceOwnerUid && params.evidenceWorkspaceId && student.id && student.code) {
+    const candidates = (params.flexibleWeekSnapshots ?? []).filter(s => s.ownerUid === params.evidenceOwnerUid && s.workspaceId === params.evidenceWorkspaceId && Number.isInteger(s.weekNumber) && s.weekNumber >= 1 && s.weekNumber <= 35);
+    const boundary = params.semester1EndWeek;
+    const boundaryValid = typeof boundary === 'number' && Number.isInteger(boundary) && boundary >= 1 && boundary <= 34;
+    for (const snap of [...candidates].sort((a,b)=>a.weekNumber-b.weekNumber)) {
+      if (snap.status !== 'locked' || !Number.isFinite(snap.lockedAtMs) || snap.lockedAtMs <= 0 || candidates.filter(s=>s.weekNumber===snap.weekNumber).length !== 1) continue;
+      if (isTestRecordText(snap.id) || isTestRecordText(snap.weekLabel)) { excludedTestCount++; continue; }
+      if (semester !== 'Cả năm' && (!boundaryValid || (semester === 'Học kỳ I' ? snap.weekNumber > boundary! : snap.weekNumber <= boundary!))) continue;
+      const roster = (snap.memberRoster ?? []).filter(r=>r.studentId===student.id || r.studentCode===student.code);
+      const matching = Object.values(snap.studentSummaries ?? {}).filter(r=>r.studentId===student.id || r.studentCode===student.code);
+      if (roster.length !== 1 || matching.length !== 1) continue;
+      const member = roster[0], rec = matching[0];
+      if (member.studentId !== student.id || member.studentCode !== student.code || rec.studentId !== student.id || rec.studentCode !== student.code || member.teamId !== rec.teamId || !Number.isFinite(rec.officialScore)) continue;
+      if (isTestRecordText(member.fullName) || isTestRecordText(rec.studentName)) { excludedTestCount++; continue; }
+      scores.push(rec.officialScore);
+      weekDetails.push(`Tuần ${snap.weekNumber}: ${rec.officialScore} điểm (quy chế v${snap.configVersion})`);
+    }
+  }
+  const averageScore = scores.length ? scores.reduce((a,b)=>a+b,0)/scores.length : null;
+  const totalLockedWeeks = mode === 'flexible_points' ? scores.length : countA + countB + countC;
 
   // 3. Tickets separated into verified (approved) vs pending_verification
   const verifiedTickets: { id: string; date: string; category: string; description: string }[] = [];
@@ -573,7 +602,9 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
   }
   if (totalLockedWeeks > 0) {
     evidenceItems.push(
-      `Thi đua tuần nội bộ (${semester}, chỉ tham khảo – không thay thế xếp loại TT22): ${totalLockedWeeks} tuần đã chốt (${countA}A, ${countB}B, ${countC}C).`,
+      mode === 'flexible_points'
+        ? `Thi đua 360 nội bộ (${semester}, chỉ tham khảo – không thay thế xếp loại TT22): ${totalLockedWeeks} tuần đã chốt, bình quân ${averageScore!.toFixed(2)} điểm; ${weekDetails.slice(-6).join('; ')}.`
+        : `Thi đua A/B/C nội bộ (${semester}, chỉ tham khảo – không thay thế xếp loại TT22): ${totalLockedWeeks} tuần đã chốt (${countA}A, ${countB}B, ${countC}C).`,
     );
   }
   if (roles.length > 0) {
@@ -616,6 +647,8 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
 
   // Determine whether there is enough concrete evidence
   const missingEvidenceHints: string[] = [];
+  if (mode === 'unknown') missingEvidenceHints.push('Chưa xác minh phương thức thi đua; không dùng minh chứng thi đua.');
+  if (mode === 'flexible_points' && semester !== 'Cả năm' && !(typeof params.semester1EndWeek === 'number' && Number.isInteger(params.semester1EndWeek) && params.semester1EndWeek >= 1 && params.semester1EndWeek <= 34)) missingEvidenceHints.push('Chưa xác minh mốc kết thúc học kỳ I; không tự phân bổ điểm 360 vào học kỳ.');
   if (!officialAcademic && !semesterScore) {
     missingEvidenceHints.push(`Chưa có xếp loại Học tập TT22 hoặc điểm ${semester}.`);
   }
@@ -663,13 +696,15 @@ export function buildVerifiedStudentEvidence(params: BuildEvidenceParams): Verif
     attendancePresent: student.attendancePresent || 0,
     attendanceAbsent: student.attendanceAbsent || 0,
     internalEmulation: {
+      mode,
+      averageScore,
       totalLockedWeeks,
       countA,
       countB,
       countC,
       weekDetails: weekDetails.slice(-6),
       disclaimer:
-        'Thi đua tuần A/B/C chỉ là dữ liệu theo dõi nội bộ của lớp, KHÔNG phải xếp loại Rèn luyện chính thức (Tốt/Khá/Đạt/Chưa đạt) theo Thông tư 22/2021/TT-BGDĐT.',
+        'Thi đua tuần nội bộ chỉ là dữ liệu theo dõi của lớp, KHÔNG phải xếp loại Rèn luyện chính thức (Tốt/Khá/Đạt/Chưa đạt) theo Thông tư 22/2021/TT-BGDĐT.',
     },
     verifiedTickets,
     pendingTickets,

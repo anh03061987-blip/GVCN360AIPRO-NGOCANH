@@ -1,3 +1,10 @@
+import { TeamWeeklyPacketPanel } from './components/tabs/TeamWeeklyPacketPanel';
+import { teamPacketId, requireWeekPackets, packetRecords, packetDigest, requirePacketMatch, type TeamWeeklyPacket } from './utils/teamWeeklyPacket';
+import { isManagementInformation, HYGIENE_INFORMATION_KIND } from './utils/leanWorkflow';
+import { isSuspectedDuplicate } from './utils/flexibleDuplicate';
+import { prepareDirectAttendanceRecord, validateExistingAttendanceInTransaction, attendanceDraftKey, localAttendanceDate, type DirectDraft } from './utils/attendanceDirect';
+import { prepareAttendanceRecordFromTicket, cleanAttendanceRecordForFirestore, validateExistingAttendanceForSync } from './utils/attendanceSync';
+import { getCurrentSchoolWeek, calibrateCurrentSchoolWeek } from './utils/schoolWeekCalendar';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
@@ -50,6 +57,7 @@ import {
   FileText,
   Send,
   UserCircle,
+  Camera,
 } from 'lucide-react';
 import {
   auth,
@@ -79,7 +87,6 @@ import type {
   ClassConfig,
   ClassPlanRecord,
   EmulationAdjustmentLog,
-  EmulationMethod,
   EmulationRank,
   EmulationStandards,
   ErrorLogRecord,
@@ -115,6 +122,7 @@ import type {
   WeeklyEmulationDraftEntry,
   WeeklySnapshot,
   YouthActivityRecord,
+  ClassMemoryRecord,
 } from './types/gvcn';
 import {
   AuthGate,
@@ -161,11 +169,23 @@ import {
   DEFAULT_NEUTRAL_CRITERIA,
   buildAbsenceConversionPatch,
   buildFlexibleWeekLockSnapshot,
+  buildFlexibleWeekCompletionKey,
+  hasFlexibleWeekCompletion,
+  type FlexibleWeekCompletion,
   buildWeekId,
   createDefaultFlexibleEmulationConfig,
   parseWeekNumber,
+  resolveConfigForWeek,
+  resolveHistoricalFlexibleWeek,
+  validateFlexibleApprovalTransaction,
+  validateFlexibleAbsenceCorrection,
+  validateFlexibleWeekCloseRecords,
+  resolveEmulationMenuMode, isEmulationMenuTabVisible, type EmulationMenuMode,
 } from './utils/flexibleEmulation';
 import { ModerationTab } from './components/tabs/ModerationTab';
+import { CrossSourceReviewPanel } from './components/CrossSourceReviewPanel';
+import { stableSnapshot } from './utils/canonicalPreviewSession';
+import { isVerifiedPreviewSnapshot, previewReadsReady, type CanonicalPreviewReads } from './utils/canonicalPreviewInputs';
 import {
   AiAnalysisTab,
   ConfigTab,
@@ -179,13 +199,27 @@ import {
 import { MySubjectTab, type SubjectSubTab } from './components/tabs/MySubjectTab';
 import { PedagogicalAssistantTab } from './components/tabs/PedagogicalAssistantTab';
 import { LuckyWheelTab } from './components/tabs/LuckyWheelTab';
+import { ClassMemoriesTab } from './components/tabs/ClassMemoriesTab';
 import {
   MonitorOverviewTab,
+  type MonitorAttendancePayload,
   MonitorAttendanceTab,
+  MonitorTeamReportsTab,
+  MonitorFlexibleEmulationTab,
+  MonitorVerifyTab,
   MonitorClassReportTab,
   MonitorSentTicketsTab,
   MonitorAccountTab,
 } from './components/tabs/MonitorWorkspaceTabs';
+import {
+  LaborDashboardTab,
+  LaborScheduleTab,
+  LaborHygieneTab,
+  LaborAssetsTab,
+  LaborCollectiveTab,
+  LaborReportTab,
+  LaborHistoryTab,
+} from './components/tabs/LaborDeputyWorkspaceTabs';
 import {
   GeminiKeySetupPanel,
   INITIAL_GEMINI_KEY_STATUS,
@@ -235,6 +269,7 @@ import {
   extractVneduSheetMatrix,
   getVneduScoreDocId,
   getVneduSubjectLabel,
+  normalizeNameForCompare, finalScoreFingerprint, finalResultPatch, type FinalResultEntry,
   parseVneduDelimitedText,
   readVneduWorkbook,
   reconcileVneduRows,
@@ -248,6 +283,7 @@ import {
   type VneduVerifiedLink,
   type VneduVerifiedLinkStore,
 } from './utils/vneduScoreImport';
+import type { FinalLinkCandidate } from './utils/vneduFinalWorkbook';
 
 const EMPTY_CLASS_CONFIG: ClassConfig = {
   teacherName: '',
@@ -258,6 +294,121 @@ const EMPTY_CLASS_CONFIG: ClassConfig = {
   fundBalance: 0,
   updatedAt: null,
 };
+
+type UsageGuideSection = { id: string; title: string; steps: string[]; tabs: string[] };
+
+// Nội dung hướng dẫn thuần văn bản, không lấy hồ sơ học sinh hoặc ghi dữ liệu.
+function getUsageGuideSections(roles: readonly string[], mode: EmulationMenuMode, teacher: boolean): UsageGuideSection[] {
+  const result: UsageGuideSection[] = [];
+  const add = (id: string, title: string, steps: string[], tabs: string[] = []) => result.push({ id, title, steps, tabs });
+  add('start', 'Bắt đầu và bảo mật', teacher ? [
+    'Đăng nhập bằng tài khoản Google của giáo viên; chọn đúng lớp và năm học trước khi thao tác.',
+    'Gemini API cá nhân là bước tùy chọn cho tính năng AI. Có thể tiếp tục quản lý lớp khi chưa kết nối. Không chia sẻ API key hoặc khóa mã hóa.',
+    'Không sử dụng dữ liệu thật để thử nghiệm chốt tuần, xóa hồ sơ hoặc đổi phương thức thi đua.'
+  ] : [
+    'Đăng nhập bằng tài khoản cán bộ lớp do GVCN cấp; kiểm tra đúng lớp, vai trò và tổ được giao.',
+    'Nếu kiêm nhiệm nhiều chức vụ, chọn đúng vai trò trước khi gửi phiếu. Không dùng chung tài khoản hoặc mật khẩu.',
+    'Nếu thiếu quyền hoặc không thấy chức năng, báo GVCN; không sử dụng tài khoản của người khác.'
+  ], teacher ? ['config', 'gemini_key'] : ['monitor_account']);
+  if (mode === 'unknown') add('unknown', 'Chưa xác minh phương thức thi đua', ['Chưa đủ căn cứ xác định A/B/C hay 360. Không nhập hoặc chốt điểm bằng quy chế tự suy đoán. Kiểm tra lại kết nối và liên hệ GVCN nếu cần.'], teacher ? ['flexible_config'] : []);
+  if (teacher) {
+    add('setup', '1. Thiết lập lớp và phân quyền', [
+      'Vào Cấu hình Lớp & Năm học để kiểm tra thông tin lớp. Hồ sơ học sinh hỗ trợ nhập Excel và thứ tự STT Excel; đối chiếu mã và họ tên trước khi lưu.',
+      'Kiểm tra phân tổ, biến động sĩ số và tài khoản cán bộ lớp tại Phân quyền 9 vị trí. Không xóa hồ sơ học sinh nghỉ học nếu cần giữ lịch sử.',
+      'Vào Phương thức & quy chế thi đua, kiểm tra phương thức và tuần hiệu lực. Chỉ lưu phiên bản mới khi thực sự cần đổi quy chế; không đổi để thử giao diện trên lớp thật.'
+    ], ['config','students','roles','flexible_config']);
+    add('daily', '2. Quản lý lớp hằng ngày', ['Điểm danh đúng ngày, đối chiếu thông tin có phép/không phép. Kiểm tra báo cáo và đề xuất của cán bộ lớp; chỉ duyệt khi đủ căn cứ.', 'Theo dõi lịch trực nhật, sổ quỹ và hoạt động Chi đoàn theo các chức năng được phân quyền.'], ['attendance','tickets','moderation','fund','plans']);
+    if (mode === 'flexible_points') {
+      add('teacher360', '3. Thi đua 360 – ghi nhận, duyệt và chốt tuần', [
+        'Chọn đúng tuần, kiểm tra quy chế hiệu lực. Tổ trưởng có thể ghi nhận trong tuần hoặc tổng hợp trước buổi sinh hoạt; không yêu cầu học sinh ghi từng giờ/tiết phát biểu.',
+        'Trong Trung tâm kiểm duyệt, kiểm tra nội dung, số lượt, CP/KP, điểm cộng/trừ và nguồn có nguy cơ trùng. Chỉ dùng Duyệt tất cả đối với các phiếu đủ điều kiện.',
+        'Vào Bảng xếp hạng 4 Tổ (360), xác nhận từng tổ sau khi Tổ trưởng báo đã hoàn tất, kể cả tổ không có vi phạm. Xác nhận này hiện chỉ lưu trong phiên GVCN.',
+        'Kiểm tra đủ bốn tổ, không còn phiếu cần xử lý và danh sách thành viên đúng. Chỉ nhấn Chốt điểm khi kết quả đã được đối chiếu. Không mở khóa tuần cũ nếu chưa có lý do và kiểm tra dữ liệu.'
+      ], ['flexible_entry','moderation','flexible_standings']);
+      add('report360', '4. Tổng kết tuần và báo cáo theo giai đoạn', [
+        'Chọn tuần đã chốt, mở Xem chi tiết hoặc chọn từng tổ; kiểm tra vi phạm, số lượt phát biểu (nếu có áp dụng), điểm tuần, tổng điểm và bình quân tổ.',
+        'Xuất Excel khi cần. Phân biệt điểm dự kiến với điểm đã chốt; chỉ trình chiếu thông tin phù hợp để học sinh rút kinh nghiệm, không công khai ghi chú nhạy cảm.',
+        'Hồ sơ Rèn luyện 360 và báo cáo 4 tổ hỗ trợ các giai đoạn. Học kỳ/cả năm dùng tuần đã chốt; báo cáo tổ theo tháng hiện thống kê phiếu theo ngày, chưa có điểm bình quân tháng chính thức.'
+      ], ['flexible_standings','flexible_student_profile']);
+    }
+    if (mode === 'abc') add('teacherABC','3. Thi đua A/B/C – xếp loại và tổng kết', [
+      'Kiểm tra Tiêu chuẩn thi đua A/B/C và minh chứng của học sinh; đối chiếu đề xuất của Tổ trưởng trong Trung tâm kiểm duyệt.',
+      'Chọn đúng tuần tại Thi đua cá nhân A/B/C, hoàn thiện xếp loại rồi chốt sổ khi đủ căn cứ. Xem Thi đua 4 tổ và Tổng hợp học kỳ A/B/C.',
+      'Không dùng điểm 360 để tự quy đổi sang A/B/C. Khi cần đối chiếu phương thức cũ, GVCN có thể hiện cả hai menu; đây không phải chế độ chỉ đọc.'
+    ], ['emulation_standards','moderation','discipline','team_emulation','semester_emulation']);
+    add('profile', '5. Theo dõi và nhận xét từng học sinh', ['Vào Hồ sơ học sinh, chuyển Danh sách – Dạng thẻ, tìm đúng em và mở Hồ sơ hoặc Nhận xét.', 'Kiểm tra dữ liệu thực tế, đọc lại nội dung AI đề xuất (nếu đã kết nối) trước khi lưu hoặc gửi; không tự động công bố nhận xét cho phụ huynh.'], ['students','parent_comm']);
+    add('tools', '6. Công cụ và bảo toàn dữ liệu', ['Dùng Tổng hợp điểm học tập để cập nhật kết quả các môn cuối kỳ hoặc cả năm; nhập điểm chi tiết từng môn là tùy chọn. Môn tôi dạy và theo dõi học tập sử dụng theo nhu cầu. Đối chiếu mã học sinh, không nhập đè khi chưa kiểm tra.', 'Sao lưu trước khi làm sạch dữ liệu thử hoặc nhập bù. Giữ lịch sử quy chế, điểm đã duyệt, hồ sơ và phân quyền.'], ['my_subject','vnedu_import','reports']);
+  } else {
+    if (roles.includes('lop_truong')) add('monitor','Lớp trưởng', [
+      'Vào Tổng quan Lớp trưởng và Điểm danh hằng ngày; chọn đúng ngày và kiểm tra đủ thành viên. Chỉ đánh dấu có phép khi đã xác minh.',
+      'Theo dõi báo cáo 4 Tổ trưởng, xác minh các trường hợp còn thiếu; gửi báo cáo tình hình lớp cho GVCN và xem trạng thái Phiếu đã gửi.',
+      'Nếu được yêu cầu chỉnh sửa, bổ sung đúng nội dung và gửi lại. Không tự duyệt cuối cùng hoặc chốt điểm thay GVCN.'
+    ], ['monitor_overview','monitor_attendance','monitor_teams','monitor_verify','monitor_report','monitor_tickets']);
+    if (roles.includes('lop_truong') && mode === 'flexible_points') add('monitor360','Lớp trưởng – theo dõi thi đua 360', ['Mở Thi đua linh hoạt 360 để theo dõi và đối chiếu thông tin trong phạm vi được cấp quyền. Báo GVCN nếu phát hiện trùng hoặc thiếu dữ liệu.'], ['monitor_emulation']);
+    const teamRoles = roles.filter(r => /^to_truong_[1-4]$/.test(r));
+    if (teamRoles.length) {
+      const teams = [...new Set(teamRoles.map(r => r.slice(-1)))].join(', ');
+      add('team', `Tổ trưởng – Tổ ${teams}`, ['Chỉ ghi nhận học sinh trong tổ được giao. Điểm danh theo ngày, đối chiếu CP/KP; ghi rõ nội dung cần GVCN xác minh.', 'Có thể ghi nhận thi đua bất cứ lúc nào hoặc tổng hợp cuối tuần; báo GVCN đã hoàn thành trước sinh hoạt lớp, kể cả khi không có vi phạm.'], ['students','attendance','tickets']);
+      if (mode === 'flexible_points') add('team360','Tổ trưởng – ghi nhận thi đua 360', ['Vào Ghi nhận Thi đua Tổ, chọn đúng tuần, học sinh và ngày ghi nhận theo biểu mẫu. Không tự suy diễn ngày xảy ra sự việc; buổi/tiết chỉ bổ sung khi có thông tin.', 'Nhập vi phạm theo tiêu chí và số lượt; tổng hợp lượt phát biểu chưa gửi trong tuần nếu lớp có áp dụng. Không nhập lại lượt đã gửi. Việc làm tốt ghi nội dung để GVCN xét điểm.', 'Nhấn Gửi ghi nhận lên Trung tâm Kiểm duyệt. Xem các bản ghi đã gửi của tổ trong tuần để tránh trùng; nếu sai, báo GVCN xử lý theo trạng thái phiếu.'], ['flexible_entry']);
+      if (mode === 'abc') add('teamABC','Tổ trưởng – đề xuất thi đua A/B/C', ['Xem tiêu chuẩn thi đua A/B/C, tổng hợp minh chứng và gửi báo cáo/đề xuất của tổ. GVCN kiểm tra và quyết định xếp loại cuối cùng.'], ['emulation_standards','tickets']);
+    }
+    if (roles.includes('lop_pho_lao_dong')) add('labor','Phó lao động', ['Vào Lịch trực nhật, chọn tuần, ngày và buổi; phân công đúng học sinh. Kiểm tra trước khi lưu nháp hoặc gửi GVCN duyệt; In lịch khi cần.', 'Chỉ ghi nhận khi có sự việc vệ sinh cần báo; xem Tổng hợp tuần tự động và Lịch sử. Không phát sinh điểm từ thông tin này.'], ['labor_schedule','labor_hygiene','labor_assets','labor_collective','labor_report','labor_history']);
+    if (roles.includes('thu_quy')) add('fund','Thủ quỹ', ['Vào Sổ quỹ lớp, kiểm tra số liệu thu/chi. Lập phiếu thu/chi qua Báo cáo và đề xuất, ghi rõ lý do và số tiền; theo dõi trạng thái GVCN duyệt.', 'Không tự xác nhận khoản thu/chi thay GVCN hoặc công khai thông tin tài chính cá nhân.'], ['fund','tickets']);
+    if (roles.includes('bi_thu')) add('secretary','Bí thư Chi đoàn', ['Vào Kế hoạch & Chi đoàn để theo dõi nhiệm vụ, ghi nhận hoạt động và gửi báo cáo/đề xuất cho GVCN.', 'Kiểm tra nội dung và thời gian trước khi gửi; không tự thay đổi điểm thi đua của học sinh.'], ['plans','tickets']);
+    if (roles.includes('test_mode')) add('test','Chế độ kiểm thử', ['Chỉ dùng dữ liệu giả lập và các thao tác được xác nhận là không ghi dữ liệu. Không chốt tuần, xóa dữ liệu hoặc lưu quy chế của lớp thật.'], []);
+    add('student','Nhận phản hồi cuối tuần', ['Theo dõi bảng tổng kết do GVCN công bố phù hợp, trao đổi riêng nếu cần đính chính; phát huy ưu điểm và khắc phục hạn chế.', 'Học sinh không được cấp tài khoản cán bộ lớp nhận hướng dẫn và kết quả từ GVCN; APP chưa mở quyền xem bảng điểm chi tiết cho mọi học sinh.']);
+  }
+  add('trouble','Khi gặp sự cố', ['Nếu mất mạng hoặc lỗi gửi, kiểm tra trạng thái đã gửi trước khi thử lại; không bấm liên tục.', 'Nếu tuần đã chốt hoặc quy chế chưa xác minh, không cố vượt khóa. Báo GVCN/Quản trị viên để đối chiếu.', 'Khi gửi ảnh lỗi, che API key, mật khẩu, mã học sinh và thông tin phụ huynh.']);
+  return result;
+}
+
+function UsageGuideTab({ roles, mode, teacher, preview, availableTabs, onNavigate }: {
+  roles: readonly string[]; mode: EmulationMenuMode; teacher: boolean; preview: boolean;
+  availableTabs: { id: string; label: string }[]; onNavigate: (tab: string) => void;
+}) {
+  // These controls are local reading preferences, not role or regulation changes.
+  const [guideView, setGuideView] = useState<'compare' | 'teacher' | 'officer'>('compare');
+  const [readMode, setReadMode] = useState<EmulationMenuMode | 'current'>('current');
+  const [readRole, setReadRole] = useState('to_truong_1');
+  const readingMode = teacher && readMode !== 'current' ? readMode : mode;
+  const readingOfficer = teacher && guideView === 'officer';
+  const readOnly = teacher && (readingOfficer || readingMode !== mode);
+  const sections = getUsageGuideSections(readingOfficer ? [readRole] : roles, readingMode, teacher && !readingOfficer);
+  const guideTabs = readOnly ? [] : availableTabs;
+  const titles = roles.map(r => ROLES.find(x => x.id === r)?.title).filter(Boolean);
+  return <div className="space-y-4">
+    <header className="rounded-2xl bg-gradient-to-r from-[#102744] to-[#006B55] text-white p-5 shadow-sm">
+      <h2 className="text-xl font-extrabold flex items-center gap-2"><BookOpen className="w-6 h-6"/>Hướng dẫn sử dụng GVCN 360 AI PRO</h2>
+      <p className="mt-2 text-sm text-teal-100">{teacher ? 'Giáo viên chủ nhiệm' : titles.join(' • ') || 'Cán bộ lớp'} • {mode === 'flexible_points' ? 'Thi đua linh hoạt 360' : mode === 'abc' ? 'Thi đua A/B/C' : 'Chưa xác minh phương thức'}</p>
+      <p className="mt-1 text-xs text-white/90">Hướng dẫn theo vai trò và menu đang được phép sử dụng; đọc hướng dẫn không ghi dữ liệu.</p>
+      {preview && <p className="mt-2 text-xs font-bold text-amber-100">Đang ở chế độ GVCN xem/thao tác thay vai trò. Một số thao tác thay Tổ trưởng có thể ghi phiếu thật; không thử trên dữ liệu chính thức.</p>}
+    </header>
+    {teacher && <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-4">
+      <div className="flex flex-wrap gap-2" aria-label="Nhóm hướng dẫn">
+        {([['compare','1. Chọn phương thức'],['teacher','2. Hướng dẫn giáo viên'],['officer','3. Sổ tay cán bộ lớp']] as const).map(([id,label]) => <button key={id} type="button" aria-pressed={guideView === id} onClick={() => setGuideView(id)} className={`rounded-lg px-3 py-2 text-sm font-bold ${guideView === id ? 'bg-[#102744] text-white' : 'bg-slate-100 text-[#006B55]'}`}>{label}</button>)}
+      </div>
+      {guideView === 'compare' ? <div className="space-y-3">
+        <h3 className="font-extrabold text-[#006B55]">Chọn phương thức phù hợp với lớp</h3>
+        <div className="grid md:grid-cols-2 gap-3">
+          <article className="rounded-xl border border-slate-200 p-4 space-y-2"><h4 className="font-bold text-[#102744]">A/B/C – xếp loại theo tiêu chuẩn</h4><p className="text-sm">Phù hợp khi cần tổng kết đơn giản theo mức A, B, C. Giáo viên thiết lập tiêu chuẩn, đối chiếu minh chứng rồi quyết định xếp loại. Tổng kết tổ theo kết quả xếp loại.</p><p className="text-sm bg-slate-50 rounded-lg p-2">Ví dụ: một lần đi trễ, ba lượt phát biểu. Xếp loại phụ thuộc tiêu chuẩn của lớp; không mặc định là B.</p><button type="button" className="text-[#006B55] font-bold text-sm underline" onClick={() => {setReadMode('abc');setGuideView('teacher');}}>Đọc hướng dẫn A/B/C →</button></article>
+          <article className="rounded-xl border border-teal-200 p-4 space-y-2"><h4 className="font-bold text-[#006B55]">360 – tích lũy điểm linh hoạt</h4><p className="text-sm">Phù hợp khi cần thấy từng lỗi, đóng góp và điểm tuần. Giáo viên chọn điểm nền, tiêu chí, điểm cộng/trừ và cách xếp hạng tổ; có thể không xét phát biểu.</p><p className="text-sm bg-teal-50 rounded-lg p-2">Ví dụ giả định: 100 − 10 + 3 × 2 = 96 điểm. Nếu không xét phát biểu: 90 điểm. Điểm thực tế theo quy chế và phiếu đã duyệt.</p><button type="button" className="text-[#006B55] font-bold text-sm underline" onClick={() => {setReadMode('flexible_points');setGuideView('teacher');}}>Đọc hướng dẫn 360 →</button></article>
+        </div>
+        <p className="text-sm text-slate-700">Cả hai là thi đua nội bộ, không tự quy đổi thành đánh giá rèn luyện TT22. Chọn một phương thức tại Phương thức &amp; quy chế thi đua sau khi thống nhất tiêu chí với lớp; kiểm tra tuần hiệu lực trước khi lưu. Không xóa lịch sử khi đổi phương thức.</p>
+        <p className="text-xs text-slate-500">Đọc hướng dẫn hoặc xem ví dụ không đổi cấu hình, không ghi điểm.</p>
+        {availableTabs.some(t=>t.id==='flexible_config') && <button type="button" onClick={()=>onNavigate('flexible_config')} className="rounded-lg border border-teal-200 px-3 py-2 text-sm font-bold text-[#006B55]">Mở cấu hình phương thức (chỉ điều hướng) →</button>}
+      </div> : <div className="flex flex-wrap gap-3 items-end">
+        <label className="text-sm font-semibold text-slate-700">Phương thức muốn đọc<select value={readMode} onChange={e=>setReadMode(e.target.value as EmulationMenuMode | 'current')} className="block mt-1 rounded-lg border border-slate-200 p-2"><option value="current">Đang sử dụng</option><option value="abc">A/B/C</option><option value="flexible_points">360</option></select></label>
+        {readingOfficer && <label className="text-sm font-semibold text-slate-700">Vai trò muốn xem<select value={readRole} onChange={e=>setReadRole(e.target.value)} className="block mt-1 rounded-lg border border-slate-200 p-2">{ROLES.filter(r=>['lop_truong','lop_pho_lao_dong','to_truong_1','to_truong_2','to_truong_3','to_truong_4','thu_quy','bi_thu'].includes(r.id)).map(r=><option key={r.id} value={r.id}>{r.title}</option>)}</select></label>}
+        {readOnly && <p className="text-xs font-bold text-amber-800">Chỉ xem tài liệu hướng dẫn; không đổi vai trò, quy chế hoặc quyền truy cập.</p>}
+      </div>}
+    </div>}
+    {(!teacher || guideView !== 'compare') && sections.map(section => <section key={section.id} className="rounded-xl bg-white border border-slate-200 p-4 shadow-xs">
+      <h3 className="font-bold text-base text-[#006B55]">{section.title}</h3>
+      <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-sm leading-relaxed text-slate-700">{section.steps.map((step,i) => <li key={i}>{step}</li>)}</ol>
+      <div className="flex flex-wrap gap-2 mt-3">{section.tabs.map(id => guideTabs.find(tab => tab.id === id)).filter((tab): tab is {id:string;label:string} => Boolean(tab)).map(tab => <button key={tab.id} type="button" className="px-3 py-1.5 rounded-lg border border-teal-200 bg-teal-50 text-[#006B55] text-xs font-bold hover:bg-teal-100 focus-visible:outline-2 focus-visible:outline-teal-700" onClick={() => onNavigate(tab.id)}>{tab.label} →</button>)}</div>
+    </section>)}
+  </div>;
+}
 
 export default function App() {
   // 1. Trạng thái xác thực Firebase & Kiểm soát quyền Giáo viên
@@ -377,58 +528,109 @@ export default function App() {
     };
   }, [user, sessionKind]);
 
+  const [activeRoleId, setActiveRoleId] = useState('gvcn');
+  const [moderationSubTab, setModerationSubTab] = useState<'tickets' | 'flexible' | 'cross_source' | 'information'>('tickets');
+
   const isRealOfficer = sessionKind === 'officer' && Boolean(officerMembership?.active);
   const isRealMonitor = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_truong'));
+  const isRealLaborDeputy = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_pho_lao_dong'));
 
-  const officerAllowedTabs = useMemo(() => {
-    if (sessionKind !== 'officer' || !officerMembership?.active) return null;
-    const roles = officerMembership.roles || [];
-    const hasMonitor = roles.includes('lop_truong');
-    const hasLaborDeputy = roles.includes('lop_pho_lao_dong');
-    const hasTeamLeader = roles.some((r) => r.startsWith('to_truong_'));
-    const hasTreasurer = roles.includes('thu_quy');
-    const hasSecretary = roles.includes('bi_thu');
+  const isLaborDeputyActive =
+    isRealLaborDeputy || (!isRealOfficer && activeRoleId === 'lop_pho_lao_dong');
+  const isMonitorActive =
+    isRealMonitor || (!isRealOfficer && activeRoleId === 'lop_truong');
 
-    const allowed = new Set<string>();
-    if (hasMonitor) {
-      // Không gian làm việc riêng của Lớp trưởng: đúng 5 menu được phép
+  const activeAllowedTabs = useMemo(() => {
+    if (sessionKind === 'officer' && officerMembership?.active) {
+      const roles = officerMembership.roles || [];
+      const hasMonitor = roles.includes('lop_truong');
+      const hasLaborDeputy = roles.includes('lop_pho_lao_dong');
+      const hasTeamLeader = roles.some((r) => r.startsWith('to_truong_'));
+      const hasTreasurer = roles.includes('thu_quy');
+      const hasSecretary = roles.includes('bi_thu');
+
+      const allowed = new Set<string>(['usage_guide', 'class_memories']);
+      if (hasMonitor) {
+        allowed.add('monitor_overview');
+        allowed.add('monitor_attendance');
+        allowed.add('monitor_teams');
+        allowed.add('monitor_emulation');
+        allowed.add('monitor_verify');
+        allowed.add('monitor_report');
+        allowed.add('monitor_tickets');
+        allowed.add('monitor_account');
+      }
+
+      if (hasLaborDeputy) {
+        // Không gian làm việc chuyên biệt Phó lao động (6 mục dashboard + tiêu chuẩn thi đua + phiếu nề nếp + học sinh)
+        allowed.add('labor_dashboard');
+        allowed.add('labor_schedule');
+        allowed.add('labor_hygiene');
+        allowed.add('labor_assets');
+        allowed.add('labor_collective');
+        allowed.add('labor_report');
+        allowed.add('labor_history');
+        allowed.add('students');
+        allowed.add('emulation_standards');
+        allowed.add('tickets');
+      }
+      if (!hasMonitor && !hasLaborDeputy) {
+        allowed.add('tickets');
+      }
+      if (hasTeamLeader) {
+        allowed.add('students');
+        allowed.add('attendance');
+        allowed.add('emulation_standards');
+        allowed.add('tickets');
+        allowed.add('flexible_entry');
+      }
+      if (hasTreasurer) {
+        allowed.add('fund');
+        allowed.add('tickets');
+      }
+      if (hasSecretary) {
+        allowed.add('plans');
+        allowed.add('tickets');
+      }
+      return allowed;
+    }
+
+    if (!isRealOfficer && activeRoleId === 'lop_pho_lao_dong') {
+      const allowed = new Set<string>(['usage_guide', 'class_memories']);
+      allowed.add('labor_dashboard');
+      allowed.add('labor_schedule');
+      allowed.add('labor_hygiene');
+      allowed.add('labor_assets');
+      allowed.add('labor_collective');
+      allowed.add('labor_report');
+      allowed.add('labor_history');
+      allowed.add('students');
+      allowed.add('emulation_standards');
+      allowed.add('tickets');
+      return allowed;
+    }
+
+    if (!isRealOfficer && activeRoleId === 'lop_truong') {
+      const allowed = new Set<string>(['usage_guide', 'class_memories']);
       allowed.add('monitor_overview');
       allowed.add('monitor_attendance');
+      allowed.add('monitor_teams');
+      allowed.add('monitor_emulation');
       allowed.add('monitor_report');
       allowed.add('monitor_tickets');
       allowed.add('monitor_account');
-    } else {
-      allowed.add('tickets');
+      return allowed;
     }
 
-    if (hasLaborDeputy) {
-      allowed.add('students');
-      allowed.add('emulation_standards');
-      allowed.add('tickets');
-    }
-    if (hasTeamLeader) {
-      allowed.add('students');
-      allowed.add('attendance');
-      allowed.add('emulation_standards');
-      allowed.add('tickets');
-      allowed.add('flexible_entry');
-    }
-    if (hasTreasurer) {
-      allowed.add('fund');
-      allowed.add('tickets');
-    }
-    if (hasSecretary) {
-      allowed.add('plans');
-      allowed.add('tickets');
-    }
-    return allowed;
-  }, [sessionKind, officerMembership]);
+    return null;
+  }, [sessionKind, officerMembership, isRealOfficer, activeRoleId]);
+
+  const officerAllowedTabs = activeAllowedTabs;
 
   // 2. Điều hướng & thông báo
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
-  const [activeRoleId, setActiveRoleId] = useState('gvcn');
 
   // 3. Cấu hình lớp học & danh sách workspace đã lưu (khởi tạo trung tính, không gán cứng 12D6)
   const [classConfig, setClassConfig] = useState<ClassConfig>(EMPTY_CLASS_CONFIG);
@@ -443,6 +645,7 @@ export default function App() {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [plans, setPlans] = useState<ClassPlanRecord[]>([]);
   const [youthActivities, setYouthActivities] = useState<YouthActivityRecord[]>([]);
+  const [classMemories, setClassMemories] = useState<ClassMemoryRecord[]>([]);
   const [subjectScores, setSubjectScores] = useState<Record<string, SubjectScoreRecord>>({});
   const [vneduImportHistory, setVneduImportHistory] = useState<VneduImportLog[]>([]);
   const [grade12Profiles, setGrade12Profiles] = useState<Record<string, Grade12Profile>>({});
@@ -462,6 +665,220 @@ export default function App() {
   const [emulationDraftsByWeek, setEmulationDraftsByWeek] = useState<
     Record<string, Record<string, WeeklyEmulationDraftEntry>>
   >({});
+  const [laborScheduleDrafts, setLaborScheduleDrafts] = useState<Record<string, any>>({});
+  const [laborHygieneDrafts, setLaborHygieneDrafts] = useState<Record<string, any>>({});
+
+  const [teacherHonorific, setTeacherHonorific] = useState<'Cô' | 'Thầy'>(() => {
+    try {
+      return (localStorage.getItem('gvcn360_teacher_honorific') as 'Cô' | 'Thầy') || 'Cô';
+    } catch {
+      return 'Cô';
+    }
+  });
+  const [showWeekCalibrateModal, setShowWeekCalibrateModal] = useState(false);
+  const [targetCalibrateWeek, setTargetCalibrateWeek] = useState(1);
+
+  const currentVietnamHour = useMemo(() => {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        hour: 'numeric',
+        hour12: false,
+      }).formatToParts(new Date());
+      const hPart = parts.find((p) => p.type === 'hour');
+      return hPart ? Number(hPart.value) : new Date().getHours();
+    } catch {
+      return new Date().getHours();
+    }
+  }, []);
+
+  const timeGreeting = currentVietnamHour < 12 ? 'Chào buổi sáng' : currentVietnamHour < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
+
+  const toggleTeacherHonorific = () => {
+    const next = teacherHonorific === 'Cô' ? 'Thầy' : 'Cô';
+    setTeacherHonorific(next);
+    try { localStorage.setItem('gvcn360_teacher_honorific', next); } catch {}
+  };
+
+  const shortTeacherName = useMemo(() => {
+    const name = classConfig.teacherName || user?.displayName || 'Giáo viên';
+    const parts = name.trim().split(/\s+/);
+    if (parts.length >= 3) {
+      return `${parts[parts.length - 2]} ${parts[parts.length - 1]}`;
+    }
+    return parts[parts.length - 1] || name;
+  }, [classConfig.teacherName, user?.displayName]);
+
+  const currentSchoolWeekNum = useMemo(() => {
+    if (!classConfig.schoolName.trim() || !classConfig.className.trim() || !classConfig.schoolYear.trim()) {
+      return 1;
+    }
+    const safeSchool = normalizeSlug(classConfig.schoolName, 'school');
+    const safeClass = normalizeSlug(classConfig.className, 'class');
+    const safeYear = normalizeSlug(classConfig.schoolYear, 'year');
+    const wsId = `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
+    return getCurrentSchoolWeek(wsId, classConfig.schoolYear);
+  }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
+
+  const todayVietnamStr = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        weekday: 'long',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(new Date());
+    } catch {
+      return new Date().toLocaleDateString('vi-VN');
+    }
+  }, []);
+
+
+  const handleSaveHygieneDraft = async (weekLabel: string, dayLabel: string, sessionLabel: string, draftData: any): Promise<boolean> => {
+    if (!user) return false;
+    const targetOwnerUid = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    const draftDocId = normalizeSlug(`${weekLabel}_${dayLabel}_${sessionLabel}`, 'hygiene');
+
+    console.log(`[HYGIENE_SAVE_START] week=${weekLabel}, day=${dayLabel}, session=${sessionLabel}`);
+
+    try {
+      const docRef = doc(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'labor_hygiene_drafts', draftDocId);
+      await setDoc(docRef, {
+        ownerUid: targetOwnerUid,
+        weekLabel,
+        dayLabel,
+        sessionLabel,
+        draftData,
+        updatedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      }, { merge: true });
+
+      console.log(`[HYGIENE_WRITE_OK] id=${draftDocId}`);
+
+      const serverSnap = await getDocFromServer(docRef);
+      console.log(`[HYGIENE_SERVER_VERIFY] id=${draftDocId}, exists=${serverSnap.exists()}, fromCache=${serverSnap.metadata.fromCache}`);
+
+      showToast(`Đã lưu nháp kiểm tra vệ sinh ${weekLabel} (${dayLabel} - ${sessionLabel}) thành công!`);
+      return true;
+    } catch (err) {
+      console.error(`[HYGIENE_ERROR] id=${draftDocId}`, err);
+      handleFirestoreError(err, OperationType.WRITE, `users/${targetOwnerUid}/workspaces/${targetWsId}/labor_hygiene_drafts/${draftDocId}`);
+      showToast(`Lưu nháp vệ sinh thất bại. Đã giữ nguyên dữ liệu đang nhập.`, 'error');
+      return false;
+    }
+  };
+
+  const handleCreateHygieneTicket = async (payload: {
+    type: 'kiem_tra_ve_sinh';
+    typeLabel: string;
+    studentName: string;
+    category: string;
+    weekLabel: string;
+    date: string;
+    description: string;
+    submittedByRole: string;
+    submittedByTitle: string;
+    submittedByUid: string;
+    status: 'pending';
+    hygieneData: any;
+    createdAtMs: number;
+  }): Promise<boolean> => {
+    if (!user) return false;
+    if (payload.hygieneData?.kind === HYGIENE_INFORMATION_KIND && !isRealLaborDeputy) { showToast('Chế độ xem trước: không gửi thông tin thật.', 'error'); return false; }
+    const targetOwnerUid = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    try {
+      await addDoc(collection(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'tickets'), {
+        ...payload,
+        ownerUid: targetOwnerUid,
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Đã gửi thông tin sự việc vệ sinh để GVCN nắm bắt!');
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${targetOwnerUid}/workspaces/${targetWsId}/tickets`);
+      showToast('Gửi phiếu kiểm tra vệ sinh thất bại.', 'error');
+      return false;
+    }
+  };
+
+  const handleSaveScheduleDraft = async (weekLabel: string, draftData: any): Promise<boolean> => {
+    if (!user) return false;
+    const targetOwnerUid = sessionKind === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = sessionKind === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    const weekDocId = normalizeSlug(weekLabel, 'week');
+    
+    const regularCount = draftData?.regularAssignments ? Object.values(draftData.regularAssignments).reduce((acc: number, list: any) => acc + (Array.isArray(list) ? list.length : 0), 0) : 0;
+    const suppCount = draftData?.supplementalDuties ? draftData.supplementalDuties.length : 0;
+    const shiftsCount = Object.keys(draftData?.regularAssignments || {}).length;
+
+    console.log(`[DRAFT_SAVE_START] weekId=${weekDocId}, shifts=${shiftsCount}, regCount=${regularCount}, suppCount=${suppCount}`);
+
+    try {
+      const docRef = doc(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'labor_schedule_drafts', weekDocId);
+      const existingSnap = await getDoc(docRef);
+      if (!existingSnap.exists()) {
+        await setDoc(docRef, {
+          ownerUid: targetOwnerUid,
+          weekLabel,
+          draftData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(docRef, {
+          weekLabel,
+          draftData,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      console.log(`[DRAFT_WRITE_OK] weekId=${weekDocId}`);
+
+      const serverSnap = await getDocFromServer(docRef);
+      const exists = serverSnap.exists();
+      const fromCache = serverSnap.metadata.fromCache;
+      const hasPending = serverSnap.metadata.hasPendingWrites;
+
+      console.log(`[DRAFT_SERVER_VERIFY] weekId=${weekDocId}, exists=${exists}, fromCache=${fromCache}, hasPendingWrites=${hasPending}`);
+
+      showToast(`Đã lưu và xác thực bản nháp ${weekLabel} trên Firestore!`);
+      return true;
+    } catch (err) {
+      console.error(`[DRAFT_ERROR] weekId=${weekDocId}`, err);
+      handleFirestoreError(err, OperationType.WRITE, `users/${targetOwnerUid}/workspaces/${targetWsId}/labor_schedule_drafts/${weekDocId}`);
+      showToast(`Lưu bản nháp ${weekLabel} thất bại. Đã giữ nguyên lịch đang nhập.`, 'error');
+      return false;
+    }
+  };
+
+  const handleDeleteScheduleDraft = async (weekLabel: string): Promise<boolean> => {
+    if (!user) return false;
+    const targetOwnerUid = sessionKind === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = sessionKind === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    const weekDocId = normalizeSlug(weekLabel, 'week');
+    try {
+      const docRef = doc(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'labor_schedule_drafts', weekDocId);
+      await deleteDoc(docRef);
+      const serverSnap = await getDocFromServer(docRef);
+      if (!serverSnap.exists()) {
+        showToast(`Đã xóa bản nháp ${weekLabel} thành công!`);
+        return true;
+      } else {
+        showToast(`Xóa bản nháp chưa hoàn tất, vui lòng thử lại.`, 'error');
+        return false;
+      }
+    } catch (err) {
+      console.error(`[DRAFT_DELETE_ERROR] weekId=${weekDocId}`, err);
+      handleFirestoreError(err, OperationType.DELETE, `users/${targetOwnerUid}/workspaces/${targetWsId}/labor_schedule_drafts/${weekDocId}`);
+      showToast(`Xóa bản nháp ${weekLabel} thất bại.`, 'error');
+      return false;
+    }
+  };
   const [disciplineTeamFilter, setDisciplineTeamFilter] = useState('all');
   const [isSavingDrafts, setIsSavingDrafts] = useState(false);
   const [weeklySnapshots, setWeeklySnapshots] = useState<WeeklySnapshot[]>([]);
@@ -546,6 +963,14 @@ export default function App() {
     createDefaultFlexibleEmulationConfig()
   );
   const [flexibleConfigHistory, setFlexibleConfigHistory] = useState<FlexibleEmulationConfig[]>([]);
+  const [emulationMenuRead, setEmulationMenuRead] = useState<{key: string; mode: EmulationMenuMode}>({key: '', mode: 'unknown'});
+  const [historyMenuScope, setHistoryMenuScope] = useState('');
+  const [officerVerifiedHistory, setOfficerVerifiedHistory] = useState<{key: string; history?: FlexibleEmulationConfig[]}>({key: ''});
+  // CROSS-FAST-03C.4.5: separate, server-confirmed read model for preview only.
+  const [canonicalClassProof, setCanonicalClassProof] = useState('');
+  const [canonicalTeacherProof, setCanonicalTeacherProof] = useState('');
+  const [canonicalReads, setCanonicalReads] = useState<CanonicalPreviewReads>({key: ''});
+
   const [flexibleRecords, setFlexibleRecords] = useState<FlexibleEmulationRecord[]>([]);
   const [flexibleWeekSnapshots, setFlexibleWeekSnapshots] = useState<FlexibleWeekSnapshot[]>([]);
   const [flexibleTeamHistory, setFlexibleTeamHistory] = useState<FlexibleTeamHistoryRecord[]>([]);
@@ -578,7 +1003,7 @@ export default function App() {
     isSimultaneousB: false,
     remindedBefore: false,
     evidence: '',
-    weekLabel: 'Tuần 1',
+    weekLabel: selectedEmulationWeek || 'Tuần 1',
     points: 0,
     amount: 0,
     date: new Date().toISOString().split('T')[0],
@@ -607,11 +1032,9 @@ export default function App() {
   } | null>(null);
 
   // 8. Điểm danh, Kế hoạch, Chi đoàn
-  const [attendanceDate, setAttendanceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [attendanceDate, setAttendanceDate] = useState(localAttendanceDate);
   const [attendanceSession, setAttendanceSession] = useState<'Sáng' | 'Chiều'>('Sáng');
-  const [dailyAttendanceDraft, setDailyAttendanceDraft] = useState<
-    Record<string, { status: 'present' | 'excused' | 'unexcused' | 'late'; note: string }>
-  >({});
+  const [attendanceDraftsBySlot, setAttendanceDraftsBySlot] = useState<Record<string, DirectDraft>>({});
   const [isSavingAttendance, setIsSavingAttendance] = useState(false);
 
   const [planForm, setPlanForm] = useState<{
@@ -677,6 +1100,7 @@ export default function App() {
   const [isGeneratingAiAnalysis, setIsGeneratingAiAnalysis] = useState(false);
   const [aiAnalysisScope, setAiAnalysisScope] = useState('all');
   const [selectedCommStudentId, setSelectedCommStudentId] = useState('');
+  const [commStudentScope, setCommStudentScope] = useState('');
   const [commPurpose, setCommPurpose] = useState('praise');
   const [commTone, setCommTone] = useState('warm');
   const [commExtraContext, setCommExtraContext] = useState('');
@@ -730,6 +1154,10 @@ export default function App() {
 
   // Xóa sạch toàn bộ dữ liệu nhạy cảm khỏi bộ nhớ ứng dụng khi đăng xuất hoặc đổi tài khoản
   const resetSensitiveSessionState = () => {
+    setCanonicalClassProof('');
+    setCanonicalTeacherProof('');
+    setCanonicalReads({key: ''});
+    setOfficerVerifiedHistory({key: ''});
     setClassConfig(EMPTY_CLASS_CONFIG);
     setConfigForm(EMPTY_CLASS_CONFIG);
     setClassConfigLoaded(false);
@@ -742,6 +1170,7 @@ export default function App() {
     setAttendanceRecords([]);
     setPlans([]);
     setYouthActivities([]);
+    setClassMemories([]);
     setSubjectScores({});
     setVneduImportHistory([]);
     setGrade12Profiles({});
@@ -767,6 +1196,8 @@ export default function App() {
     setAiAnalysisResult('');
     setGeneratedMessage('');
     setGeneratedReportCardDraft('');
+    setSelectedCommStudentId('');
+    setCommStudentScope('');
     setPedagogicalObservationsMap({});
     setReportCardCommentsMap({});
     setParentMessagesMap({});
@@ -1072,6 +1503,7 @@ export default function App() {
     if (!officerAllowedTabs) return;
     if (!officerAllowedTabs.has(activeTab)) {
       if (officerAllowedTabs.has('monitor_overview')) setActiveTab('monitor_overview');
+      else if (officerAllowedTabs.has('labor_dashboard')) setActiveTab('labor_dashboard');
       else if (officerAllowedTabs.has('attendance')) setActiveTab('attendance');
       else if (officerAllowedTabs.has('fund')) setActiveTab('fund');
       else if (officerAllowedTabs.has('plans')) setActiveTab('plans');
@@ -1185,6 +1617,23 @@ export default function App() {
       setYouthActivities([]);
     }
 
+    // 3b. Góc Kỉ niệm lớp (Cán bộ lớp được xem kỷ niệm tập thể)
+    const officerMemoriesRef = collection(db, 'users', tUid, 'workspaces', wsId, 'class_memories');
+    unsubs.push(
+      onSnapshot(
+        officerMemoriesRef,
+        (snapshot) => {
+          const list = snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ClassMemoryRecord, 'id'>),
+          }));
+          list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAtMs || 0) - (a.createdAtMs || 0));
+          setClassMemories(list);
+        },
+        () => setClassMemories([])
+      )
+    );
+
     // 4. Bộ tiêu chuẩn thi đua (Tổ trưởng và Phó lao động cần tra cứu khi lập phiếu nề nếp/lao động)
     if (roles.some((r) => r.startsWith('to_truong_')) || roles.includes('lop_pho_lao_dong')) {
       const stdRef = doc(db, 'users', tUid, 'workspaces', wsId, 'emulation_standards', 'rules');
@@ -1204,14 +1653,34 @@ export default function App() {
       );
     }
 
-    // 4b. Thi đua linh hoạt 360 (chỉ Tổ trưởng, khóa chặt phạm vi tổ được phân công)
-    if (roles.some((r) => r.startsWith('to_truong_')) && Number(officerMembership.assignedTeam) >= 1) {
+    // YEAR-02B: history read follows the verified officer membership path, not teacher session state.
+    const officerHistoryKey = JSON.stringify([user.uid, tUid, wsId]);
+    let officerHistoryActive = true;
+    setOfficerVerifiedHistory({key: officerHistoryKey});
+    setEmulationMenuRead({key: officerHistoryKey, mode: 'unknown'});
+    unsubs.push(() => { officerHistoryActive = false; });
+    // 4b. Thi đua linh hoạt 360 (Lớp trưởng hoặc Tổ trưởng)
+    if (roles.includes('lop_truong') || (roles.some((r) => r.startsWith('to_truong_')) && Number(officerMembership.assignedTeam) >= 1)) {
+      unsubs.push(onSnapshot(collection(db, 'users', tUid, 'workspaces', wsId, 'flexible_emulation_config'),
+        {includeMetadataChanges: true},
+        snapshot => {
+          if (!officerHistoryActive) return;
+          const modeDoc = snapshot.docs.find(d => d.id === 'current');
+          setEmulationMenuRead({key: officerHistoryKey, mode: resolveEmulationMenuMode({
+            verified: isVerifiedPreviewSnapshot(snapshot.metadata), ownerUid: tUid, workspaceId: wsId,
+            current: modeDoc ? modeDoc.data() : null, hasHistory: snapshot.docs.some(d => d.id !== 'current'),
+          })});
+          setOfficerVerifiedHistory({key: officerHistoryKey, history: isVerifiedPreviewSnapshot(snapshot.metadata)
+            ? snapshot.docs.filter(d => d.id !== 'current').map(d => ({...d.data() as FlexibleEmulationConfig, id: d.id})) : undefined});
+        }, () => { if (officerHistoryActive) { setOfficerVerifiedHistory({key: officerHistoryKey}); setEmulationMenuRead({key: officerHistoryKey, mode: 'unknown'}); } }));
       const flexCfgRef = doc(db, 'users', tUid, 'workspaces', wsId, 'flexible_emulation_config', 'current');
+      console.log('MONITOR_FLEX_CONFIG_LOAD_START');
       unsubs.push(
         onSnapshot(
           flexCfgRef,
           (snap) => {
             if (snap.exists()) {
+              console.log('MONITOR_FLEX_CONFIG_LOAD_OK');
               const raw = snap.data() as Partial<FlexibleEmulationConfig>;
               setFlexibleConfig(
                 createDefaultFlexibleEmulationConfig({
@@ -1222,17 +1691,25 @@ export default function App() {
                       : DEFAULT_NEUTRAL_CRITERIA,
                 })
               );
+            } else {
+              console.log('MONITOR_FLEX_CONFIG_LOAD_OK (not exists)');
             }
           },
-          (err) => handleFirestoreError(err, OperationType.GET, `${wsPath}/flexible_emulation_config/current`)
+          (err) => {
+            console.warn('MONITOR_FLEX_CONFIG_LOAD_ERROR', err.code || err.message);
+          }
         )
       );
 
       const flexRecCol = collection(db, 'users', tUid, 'workspaces', wsId, 'flexible_emulation_records');
+      console.log('MONITOR_FLEX_RECORDS_LOAD_START');
       unsubs.push(
         onSnapshot(
-          query(flexRecCol, where('teamId', '==', Number(officerMembership.assignedTeam))),
+          officerMembership.roles.includes('lop_truong')
+            ? query(flexRecCol)
+            : query(flexRecCol, where('teamId', '==', Number(officerMembership.assignedTeam))),
           (snap) => {
+            console.log('MONITOR_FLEX_RECORDS_LOAD_OK', snap.docs.length);
             const list = snap.docs.map((d) => ({
               id: d.id,
               ...(d.data() as Omit<FlexibleEmulationRecord, 'id'>),
@@ -1240,7 +1717,9 @@ export default function App() {
             list.sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
             setFlexibleRecords(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_records`)
+          (err) => {
+            console.warn('MONITOR_FLEX_RECORDS_LOAD_ERROR', err.code || err.message);
+          }
         )
       );
     } else {
@@ -1303,9 +1782,26 @@ export default function App() {
     if (!user || sessionKind !== 'teacher' || isPrimaryAdmin) return;
 
     const reqRef = doc(db, 'teacher_access_requests', user.uid);
+    setCanonicalTeacherProof('');
+    let previewAccessActive = true;
+    let previewAccessRevision = 0;
+    let lastAccessContent: string | undefined;
     const unsubAccess = onSnapshot(
       reqRef,
+      { includeMetadataChanges: true },
       async (snap) => {
+        const revision = ++previewAccessRevision;
+        const verified = isVerifiedPreviewSnapshot(snap.metadata);
+        setCanonicalTeacherProof(verified && snap.exists() && snap.data()?.status === 'approved' ? user.uid : '');
+        // Existing legacy-account route: prove the root on the server, not in cache.
+        if (verified && !snap.exists()) {
+          void getDocFromServer(doc(db, 'users', user.uid)).then(root => {
+            if (previewAccessActive && revision === previewAccessRevision && root.exists() && isVerifiedPreviewSnapshot(root.metadata)) setCanonicalTeacherProof(user.uid);
+          }).catch(() => {});
+        }
+        const accessContent = JSON.stringify(snap.data()) ?? 'missing';
+        if (lastAccessContent === accessContent) return;
+        lastAccessContent = accessContent;
         if (!snap.exists()) {
           // Kiểm tra chỉ đọc xem tài khoản đã có hồ sơ chủ sở hữu users/{uid} từ trước hay chưa
           try {
@@ -1353,10 +1849,10 @@ export default function App() {
           setUserRootReady(false);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `teacher_access_requests/${user.uid}`)
+      (err) => { ++previewAccessRevision; setCanonicalTeacherProof(''); handleFirestoreError(err, OperationType.GET, `teacher_access_requests/${user.uid}`); }
     );
 
-    return () => unsubAccess();
+    return () => { previewAccessActive = false; setCanonicalTeacherProof(''); unsubAccess(); };
   }, [user, sessionKind, isPrimaryAdmin]);
 
   // Chủ ứng dụng lắng nghe danh sách yêu cầu cấp quyền Giáo viên mới
@@ -1605,6 +2101,66 @@ export default function App() {
     return `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
   }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
 
+  // Existing persisted workspace identity includes school, class and school year (see classWorkspaceId above).
+  const canonicalScopeKey = JSON.stringify([user?.uid || '', classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
+  const canonicalReadReady = previewReadsReady(canonicalReads, canonicalScopeKey, canonicalClassProof);
+  const teacherVerifiedHistory = sessionKind === 'teacher' && teacherAccessState === 'approved' &&
+    userRootReady && classConfigLoaded && canonicalClassProof === canonicalScopeKey && canonicalReads.key === canonicalScopeKey
+    ? canonicalReads.history : undefined;
+  const activeVerifiedHistory = sessionKind === 'officer' && officerMembership?.active &&
+    officerVerifiedHistory.key === JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
+    ? officerVerifiedHistory.history : teacherVerifiedHistory;
+
+
+  const emulationMenuScope = sessionKind === 'officer' && officerMembership?.active
+    ? JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
+    : JSON.stringify([user?.uid, user?.uid, classWorkspaceId]);
+  const emulationMenuMode: EmulationMenuMode = emulationMenuRead.key === emulationMenuScope ? emulationMenuRead.mode : 'unknown';
+  const mayOpenHistoryMenu = sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn' && !isRealOfficer;
+  const historyMenuOpen = mayOpenHistoryMenu && historyMenuScope === emulationMenuScope && emulationMenuMode !== 'unknown';
+  const isFlexOnly = emulationMenuMode === 'flexible_points' && !historyMenuOpen;
+  const isAbcOnly = emulationMenuMode === 'abc' && !historyMenuOpen;
+
+  const moderationTicketsFiltered = useMemo(() => {
+    let list = tickets.filter(t => !(t.type === 'kiem_tra_ve_sinh' && t.hygieneData?.kind === HYGIENE_INFORMATION_KIND));
+    if (isFlexOnly) {
+      list = list.filter(t => t.type !== 'ne_nep');
+    }
+    return list;
+  }, [tickets, isFlexOnly]);
+
+  const pendingTicketsCount = moderationTicketsFiltered.filter(
+    (t) => t.status === 'pending' || t.status === 'needs_revision'
+  ).length;
+
+  const pendingFlexibleCount = flexibleRecords.filter(
+    (r) => r.status === 'pending' || r.status === 'needs_confirmation' || r.status === 'needs_revision'
+  ).length;
+
+  // Phó lao động still needs the existing standards reference for generic reports; no added permission.
+  const modeAllowsTab = (tab: string) => {
+    if (tab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
+    if (tab === 'emulation_standards' && isLaborDeputyActive) return true;
+    return isEmulationMenuTabVisible(tab, emulationMenuMode, historyMenuOpen);
+  };
+  useEffect(() => { setHistoryMenuScope(''); }, [emulationMenuScope, activeRoleId, emulationMenuMode]);
+  useEffect(() => {
+    if (activeTab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) {
+      setActiveTab('flexible_entry');
+      return;
+    }
+    if (activeTab === 'moderation') {
+      if (isFlexOnly) setModerationSubTab('flexible');
+      else if (isAbcOnly) setModerationSubTab('tickets');
+    }
+  }, [activeTab, isFlexOnly, isAbcOnly, sessionKind, activeRoleId]);
+  useEffect(() => {
+    if ((activeTab === 'emulation_standards' && isLaborDeputyActive) || isEmulationMenuTabVisible(activeTab, emulationMenuMode, historyMenuOpen)) return;
+    if (!officerAllowedTabs) { setActiveTab('dashboard'); return; }
+    const fallback = ['monitor_overview','labor_dashboard','attendance','fund','plans','tickets','students'].find(t => officerAllowedTabs.has(t));
+    if (fallback) setActiveTab(fallback);
+  }, [activeTab, emulationMenuMode, historyMenuOpen, officerAllowedTabs, isLaborDeputyActive]);
+
   const activeSubjectSlug = useMemo(
     () => normalizeSlug(classConfig.subject, 'mon_hoc'),
     [classConfig.subject]
@@ -1766,9 +2322,19 @@ export default function App() {
 
     const userRoot = `users/${user.uid}`;
     const configDocRef = doc(db, 'users', user.uid, 'class_configs', 'active_workspace');
+    setCanonicalClassProof('');
+    let lastClassContent: string | undefined;
     const unsubConfig = onSnapshot(
       configDocRef,
+      { includeMetadataChanges: true },
       (snap) => {
+        const raw = snap.data();
+        setCanonicalClassProof(snap.exists() && isVerifiedPreviewSnapshot(snap.metadata) &&
+          raw?.ownerUid === user.uid && [raw.schoolName, raw.className, raw.schoolYear].every(v => typeof v === 'string' && v.trim() !== '')
+          ? JSON.stringify([user.uid, raw.schoolName, raw.className, raw.schoolYear]) : '');
+        const classContent = JSON.stringify(raw) ?? 'missing';
+        if (lastClassContent === classContent) return;
+        lastClassContent = classContent;
         if (snap.exists()) {
           const data = snap.data() as Partial<ClassConfig>;
           setClassConfig((prev) => ({ ...prev, ...data }));
@@ -1779,7 +2345,7 @@ export default function App() {
           // Chỉ chủ ứng dụng (GVCN Ngọc Ánh) mới có cấu hình khởi tạo lớp 12D6 THPT Hòa Đa
           setDoc(configDocRef, {
             ownerUid: user.uid,
-            teacherName: 'Ngọc Ánh',
+            teacherName: 'Nguyễn Thị Ngọc Ánh',
             subject: 'Toán',
             schoolName: 'THPT Hòa Đa',
             className: '12D6',
@@ -1798,7 +2364,7 @@ export default function App() {
           setClassConfigLoaded(false);
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `${userRoot}/class_configs/active_workspace`)
+      (err) => { setCanonicalClassProof(''); handleFirestoreError(err, OperationType.GET, `${userRoot}/class_configs/active_workspace`); }
     );
 
     const workspacesColRef = collection(db, 'users', user.uid, 'saved_workspaces');
@@ -1813,6 +2379,7 @@ export default function App() {
     );
 
     return () => {
+      setCanonicalClassProof('');
       unsubConfig();
       unsubWorkspaces();
     };
@@ -1834,29 +2401,43 @@ export default function App() {
 
     const userRoot = `users/${user.uid}`;
     const wsPath = `${userRoot}/workspaces/${classWorkspaceId}`;
+    let previewListenerActive = true;
+    setCanonicalReads({key: canonicalScopeKey});
+    setEmulationMenuRead({key: JSON.stringify([user.uid, user.uid, classWorkspaceId]), mode: 'unknown'});
+    const recordCanonicalRead = <K extends 'students'|'tickets'|'attendance'|'records'|'history',>(
+      name: K, data: (typeof canonicalReads)[K], metadata?: {fromCache: boolean; hasPendingWrites: boolean}
+    ) => {
+      if (!previewListenerActive) return;
+      const verified = isVerifiedPreviewSnapshot(metadata) ? data : undefined;
+      setCanonicalReads(prev => ({...(prev.key === canonicalScopeKey ? prev : {key: canonicalScopeKey}), [name]: verified}));
+    };
 
     // 3. Học sinh & SĐT phụ huynh bảo mật
     const studentsColRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'students');
     const unsubStudents = onSnapshot(
       studentsColRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }));
         list.sort(compareStudentsByRosterOrder);
         setStudents(list);
+        recordCanonicalRead('students', snapshot.docs.map(d => ({...(d.data() as Omit<StudentRecord, 'id'>), id: d.id})), snapshot.metadata);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/students`)
+      (err) => { recordCanonicalRead('students', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/students`); }
     );
 
     // 4. Phiếu đề xuất
     const ticketsColRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'tickets');
     const unsubTickets = onSnapshot(
       ticketsColRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TicketRecord, 'id'>) }));
         list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
         setTickets(list);
+        recordCanonicalRead('tickets', snapshot.docs.map(d => ({...(d.data() as Omit<TicketRecord, 'id'>), id: d.id})), snapshot.metadata);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/tickets`)
+      (err) => { recordCanonicalRead('tickets', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/tickets`); }
     );
 
     // 5. Nhật ký kiểm duyệt bất biến
@@ -1875,12 +2456,14 @@ export default function App() {
     const attColRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'attendance');
     const unsubAttendance = onSnapshot(
       attColRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) }));
         list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
         setAttendanceRecords(list);
+        recordCanonicalRead('attendance', snapshot.docs.map(d => ({...(d.data() as Omit<AttendanceRecord, 'id'>), id: d.id})), snapshot.metadata);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/attendance`)
+      (err) => { recordCanonicalRead('attendance', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/attendance`); }
     );
 
     // 7. Kế hoạch chủ nhiệm & Hoạt động Chi đoàn
@@ -1904,6 +2487,17 @@ export default function App() {
         setYouthActivities(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/youth`)
+    );
+
+    const memoriesColRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'class_memories');
+    const unsubClassMemories = onSnapshot(
+      memoriesColRef,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ClassMemoryRecord, 'id'>) }));
+        list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setClassMemories(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/class_memories`)
     );
 
     // 8. Bảng điểm môn & Lịch sử nhập vnEdu
@@ -2000,6 +2594,53 @@ export default function App() {
         setEmulationDraftsByWeek(map);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/emulation_drafts`)
+    );
+
+    const listenerOwnerUid = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const listenerWsId = (sessionKind as string) === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    const scheduleDraftsColRef = collection(db, 'users', listenerOwnerUid, 'workspaces', listenerWsId, 'labor_schedule_drafts');
+
+    console.log(`[DRAFT_LOAD_START] ownerUid=${listenerOwnerUid}, wsId=${listenerWsId}`);
+
+    const unsubScheduleDrafts = onSnapshot(
+      scheduleDraftsColRef,
+      (snapshot) => {
+        const map: Record<string, any> = {};
+        snapshot.docs.forEach((d) => {
+          const data = d.data();
+          if (data.weekLabel && data.draftData) {
+            map[data.weekLabel] = data.draftData;
+          }
+        });
+        console.log(`[DRAFT_LOAD_OK] count=${snapshot.docs.length}, weeks=${Object.keys(map).join(', ')}`);
+        setLaborScheduleDrafts(map);
+      },
+      (err) => {
+        console.error(`[DRAFT_ERROR] load drafts failed`, err);
+        handleFirestoreError(err, OperationType.LIST, `users/${listenerOwnerUid}/workspaces/${listenerWsId}/labor_schedule_drafts`);
+      }
+    );
+
+    const hygieneDraftsColRef = collection(db, 'users', listenerOwnerUid, 'workspaces', listenerWsId, 'labor_hygiene_drafts');
+    console.log(`[HYGIENE_LOAD_START] ownerUid=${listenerOwnerUid}, wsId=${listenerWsId}`);
+    const unsubHygieneDrafts = onSnapshot(
+      hygieneDraftsColRef,
+      (snapshot) => {
+        const map: Record<string, any> = {};
+        snapshot.docs.forEach((d) => {
+          const data = d.data();
+          if (data.weekLabel && data.dayLabel && data.sessionLabel && data.draftData) {
+            const compositeKey = `${data.weekLabel}_${data.dayLabel}_${data.sessionLabel}`;
+            map[compositeKey] = data.draftData;
+          }
+        });
+        console.log(`[HYGIENE_LOAD_OK] count=${snapshot.docs.length}`);
+        setLaborHygieneDrafts(map);
+      },
+      (err) => {
+        console.error(`[HYGIENE_ERROR] load hygiene drafts failed`, err);
+        handleFirestoreError(err, OperationType.LIST, `users/${listenerOwnerUid}/workspaces/${listenerWsId}/labor_hygiene_drafts`);
+      }
     );
 
     const adjColRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'emulation_adjustments');
@@ -2268,12 +2909,19 @@ export default function App() {
     );
     const unsubFlexConfig = onSnapshot(
       flexCfgColRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<FlexibleEmulationConfig, 'id'>),
         }));
+        if (!previewListenerActive) return;
         const currentDoc = list.find((item) => item.id === 'current');
+        const modeDoc = snapshot.docs.find(d => d.id === 'current');
+        setEmulationMenuRead({key: JSON.stringify([user.uid, user.uid, classWorkspaceId]), mode: resolveEmulationMenuMode({
+          verified: isVerifiedPreviewSnapshot(snapshot.metadata), ownerUid: user.uid, workspaceId: classWorkspaceId,
+          current: modeDoc ? modeDoc.data() : null, hasHistory: snapshot.docs.some(d => d.id !== 'current'),
+        })});
         if (currentDoc) {
           setFlexibleConfig(
             createDefaultFlexibleEmulationConfig({
@@ -2296,8 +2944,9 @@ export default function App() {
           .filter((item) => item.id !== 'current')
           .sort((a, b) => (b.version || 0) - (a.version || 0));
         setFlexibleConfigHistory(history);
+        recordCanonicalRead('history', snapshot.docs.filter(d => d.id !== 'current').map(d => ({...(d.data() as Omit<FlexibleEmulationConfig, 'id'>), id: d.id})), snapshot.metadata);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_config`)
+      (err) => { if (previewListenerActive) setEmulationMenuRead({key: JSON.stringify([user.uid, user.uid, classWorkspaceId]), mode: 'unknown'}); recordCanonicalRead('history', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_config`); }
     );
 
     const flexRecColRef = collection(
@@ -2310,6 +2959,7 @@ export default function App() {
     );
     const unsubFlexRecords = onSnapshot(
       flexRecColRef,
+      { includeMetadataChanges: true },
       (snapshot) => {
         const list = snapshot.docs.map((d) => ({
           id: d.id,
@@ -2317,8 +2967,9 @@ export default function App() {
         }));
         list.sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
         setFlexibleRecords(list);
+        recordCanonicalRead('records', snapshot.docs.map(d => ({...(d.data() as Omit<FlexibleEmulationRecord, 'id'>), id: d.id})), snapshot.metadata);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_records`)
+      (err) => { recordCanonicalRead('records', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/flexible_emulation_records`); }
     );
 
     const flexWeeksColRef = collection(
@@ -2385,12 +3036,15 @@ export default function App() {
     );
 
     return () => {
+      previewListenerActive = false;
+      setCanonicalReads({key: ''});
       unsubStudents();
       unsubTickets();
       unsubLogs();
       unsubAttendance();
       unsubPlans();
       unsubYouth();
+      unsubClassMemories();
       unsubScores();
       unsubImports();
       unsubGrade12();
@@ -2413,6 +3067,8 @@ export default function App() {
       unsubFlexWeeks();
       unsubFlexTeamHistory();
       unsubFlexAudit();
+      unsubScheduleDrafts();
+      unsubHygieneDrafts();
     };
   }, [
     user,
@@ -2422,6 +3078,7 @@ export default function App() {
     classConfigLoaded,
     needsFirstWorkspaceSetup,
     classWorkspaceId,
+    canonicalScopeKey,
     activeSubjectWorkspaceKey,
     activeSubjectSlug,
     classConfig.subject,
@@ -2473,6 +3130,13 @@ export default function App() {
     () => ROLES.find((r) => r.id === activeRoleId) || ROLES[0],
     [activeRoleId]
   );
+
+  // Drafts are in-memory only; isolate every account, workspace, role, date and session.
+  const attendanceSlotKey = attendanceDraftKey(user?.uid || '', sessionKind === 'officer' ? officerMembership?.teacherUid || '' : user?.uid || '', sessionKind === 'officer' ? officerMembership?.workspaceId || '' : classWorkspaceId, `${sessionKind}:${activeRoleId}`, attendanceDate, attendanceSession);
+  const dailyAttendanceDraft = attendanceDraftsBySlot[attendanceSlotKey] || {};
+  const setDailyAttendanceDraft = useCallback((action: React.SetStateAction<DirectDraft>) => {
+    setAttendanceDraftsBySlot(prev => ({ ...prev, [attendanceSlotKey]: typeof action === 'function' ? action(prev[attendanceSlotKey] || {}) : action }));
+  }, [attendanceSlotKey]);
 
   const selectedWeekNumber = useMemo(
     () => parseInt(selectedEmulationWeek.replace(/\D/g, ''), 10) || 1,
@@ -3150,17 +3814,29 @@ export default function App() {
     }
     if (!account.roles.includes('lop_truong')) return;
     const nextAllow = !Boolean(account.allowDirectClassAttendance);
-    await updateDoc(doc(db, 'officer_memberships', account.officerUid), {
+    const membershipRef = doc(db, 'officer_memberships', account.officerUid);
+    const accountRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'officer_accounts', account.studentCode);
+
+    await updateDoc(membershipRef, {
       allowDirectClassAttendance: nextAllow,
       updatedAt: serverTimestamp(),
     });
-    await updateDoc(
-      doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'officer_accounts', account.studentCode),
-      {
-        allowDirectClassAttendance: nextAllow,
-        updatedAt: serverTimestamp(),
-      }
-    );
+    await updateDoc(accountRef, {
+      allowDirectClassAttendance: nextAllow,
+      updatedAt: serverTimestamp(),
+    });
+
+    const [memSnap, accSnap] = await Promise.all([
+      getDocFromServer(membershipRef),
+      getDocFromServer(accountRef),
+    ]);
+
+    if (!memSnap.exists() || !accSnap.exists() ||
+        Boolean(memSnap.data()?.allowDirectClassAttendance) !== nextAllow ||
+        Boolean(accSnap.data()?.allowDirectClassAttendance) !== nextAllow) {
+      throw new Error('Không thể xác minh đồng bộ trạng thái quyền điểm danh trên máy chủ giữa officer_memberships và officer_accounts.');
+    }
+
     await appendPermissionAuditLog({
       action: nextAllow ? 'Bật điểm danh trực tiếp toàn lớp' : 'Tắt điểm danh trực tiếp toàn lớp',
       nickname: account.nickname,
@@ -3957,101 +4633,192 @@ export default function App() {
     showToast('Đã đổi mật khẩu Cán bộ lớp thành công!');
   };
 
-  // Lớp trưởng gửi báo cáo tổng hợp chuyên cần trong ngày (luôn ở trạng thái chờ GVCN duyệt)
-  const handleSubmitMonitorAttendanceSummary = async (payload: {
-    date: string;
-    session: 'Sáng' | 'Chiều';
-    totalStudents: number;
-    presentCount: number;
-    excusedCount: number;
-    unexcusedCount: number;
-    lateCount: number;
-    unverifiedCount: number;
-    issuesForTeacher: string;
-  }) => {
-    if (!user || !isRealMonitor || !officerMembership) {
-      throw new Error('Chỉ tài khoản Lớp trưởng đã xác thực mới có thể gửi báo cáo tổng hợp chuyên cần.');
+  // Lớp trưởng: ghi phiếu đúng danh tính thật; Preview chỉ mô phỏng tại component.
+  const writeMonitorTicket = async (
+    type: 'diem_danh'|'ne_nep',
+    date: string,
+    weekLabel:string,
+    category:string,
+    description:string,
+    direct = false,
+    extraFields?: {
+      session?: 'Sáng' | 'Chiều';
+      totalStudents?: number;
+      presentCount?: number;
+      excusedCount?: number;
+      unexcusedCount?: number;
+      lateCount?: number;
+      unverifiedCount?: number;
+      attendanceDetails?: any[];
     }
-    const targetOwnerUid = officerMembership.teacherUid;
-    const targetWsId = officerMembership.workspaceId;
-    const submitterTitle =
-      `Lớp trưởng (${officerMembership.studentName} - ${officerMembership.nickname})`.slice(0, 100);
-    const summaryParts = [
-      `Buổi ${payload.session} — Sĩ số: ${payload.presentCount}/${payload.totalStudents}`,
-      `Vắng CP: ${payload.excusedCount}`,
-      `Vắng KP: ${payload.unexcusedCount}`,
-      `Đi muộn: ${payload.lateCount}`,
-      `Chưa xác minh: ${payload.unverifiedCount}`,
-    ];
-    if (payload.issuesForTeacher.trim()) {
-      summaryParts.push(`Đề xuất / Lưu ý GVCN: ${payload.issuesForTeacher.trim()}`);
-    }
-    await addDoc(collection(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'tickets'), {
-      ownerUid: targetOwnerUid,
-      type: 'diem_danh',
-      typeLabel: TICKET_TYPES.diem_danh.label,
-      studentId: null,
-      studentName: `Tổng hợp chuyên cần lớp ${classConfig.className}`.slice(0, 150),
-      category: `Báo cáo tổng hợp chuyên cần (${payload.session})`.slice(0, 100),
-      date: payload.date,
-      description: summaryParts.join(' | ').slice(0, 2000),
-      submittedByRole: 'lop_truong',
-      submittedByTitle: submitterTitle,
-      submittedByUid: user.uid,
-      status: 'pending',
-      version: 1,
-      createdAtMs: Date.now(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    showToast('Đã gửi báo cáo tổng hợp chuyên cần vào Trung tâm kiểm duyệt của GVCN!');
-  };
-
-  // Lớp trưởng gửi báo cáo tình hình lớp (nề nếp / học tập tập thể / đề xuất GVCN)
-  const handleSubmitMonitorClassReport = async (payload: {
-    date: string;
-    weekLabel: string;
-    generalSituation: string;
-    studyAndDiscipline: string;
-    upcomingTasks: string;
-    positiveHighlights: string;
-    teacherSupportProposals: string;
-  }) => {
-    if (!user || !isRealMonitor || !officerMembership) {
-      throw new Error('Chỉ tài khoản Lớp trưởng đã xác thực mới có thể gửi báo cáo tình hình lớp.');
-    }
-    const targetOwnerUid = officerMembership.teacherUid;
-    const targetWsId = officerMembership.workspaceId;
-    const submitterTitle =
-      `Lớp trưởng (${officerMembership.studentName} - ${officerMembership.nickname})`.slice(0, 100);
-
-    const sections: string[] = [];
-    if (payload.weekLabel.trim()) sections.push(`[${payload.weekLabel.trim()}]`);
-    sections.push(`1. Tình hình chung: ${payload.generalSituation}`);
-    if (payload.studyAndDiscipline) sections.push(`2. Học tập & nề nếp tập thể: ${payload.studyAndDiscipline}`);
-    if (payload.upcomingTasks) sections.push(`3. Công việc lớp cần làm: ${payload.upcomingTasks}`);
-    if (payload.positiveHighlights) sections.push(`4. Việc tích cực: ${payload.positiveHighlights}`);
-    if (payload.teacherSupportProposals) sections.push(`5. Đề xuất GVCN hỗ trợ: ${payload.teacherSupportProposals}`);
-
-    await addDoc(collection(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'tickets'), {
-      ownerUid: targetOwnerUid,
-      type: 'ne_nep',
-      typeLabel: 'Báo cáo tình hình lớp (Lớp trưởng)',
+  ) => {
+    if (!user || !isRealMonitor || !officerMembership) throw new Error('Hãy đăng nhập tài khoản Lớp trưởng thật để gửi phiếu.');
+    const live = await getDocFromServer(doc(db,'officer_memberships',user.uid));
+    const membership = live.data() as OfficerMembershipRecord | undefined;
+    if (!membership?.active || !membership.roles?.includes('lop_truong') || membership.teacherUid!==officerMembership.teacherUid || membership.workspaceId!==officerMembership.workspaceId) throw new Error('Quyền Lớp trưởng không còn hợp lệ.');
+    if(direct && !membership.allowDirectClassAttendance) throw new Error('GVCN chưa bật quyền điểm danh trực tiếp.');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!/^Tuần [1-9][0-9]*$/.test(weekLabel)||weekLabel.length>40) throw new Error('Ngày hoặc tuần học không hợp lệ.');
+    if(!description.trim()||description.length>2000) throw new Error('Nội dung vượt 2.000 ký tự hoặc trống. Hãy rút gọn ghi chú; không tự cắt dữ liệu học sinh.');
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([user.uid,type,date,weekLabel,category,description]))))).map(b=>b.toString(16).padStart(2,'0')).join('');
+    const ref = doc(db,'users',membership.teacherUid,'workspaces',membership.workspaceId,'tickets',`monitor_${hash}`);
+    const fields = {
+      ownerUid: membership.teacherUid,
+      type,
+      typeLabel: type === 'diem_danh' ? TICKET_TYPES.diem_danh.label : 'Báo cáo tình hình lớp (Lớp trưởng)',
       studentId: null,
       studentName: `Tập thể lớp ${classConfig.className}`.slice(0, 150),
-      category: `Báo cáo tình hình lớp${payload.weekLabel ? ` (${payload.weekLabel})` : ''}`.slice(0, 100),
-      date: payload.date,
-      description: sections.join('\n').slice(0, 2000),
+      category,
+      date,
+      weekLabel,
+      description,
       submittedByRole: 'lop_truong',
-      submittedByTitle: submitterTitle,
+      submittedByTitle: `Lớp trưởng (${membership.studentName} - ${membership.nickname})`.slice(0, 100),
       submittedByUid: user.uid,
       status: 'pending',
       version: 1,
+      ...(extraFields || {}),
       createdAtMs: Date.now(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    };
+    console.info('MONITOR_REPORT_SUBMIT_START',type);
+    try {
+      try {await setDoc(ref,fields);} catch(writeError) {
+        // ID ổn định: thử lại cùng nội dung không tạo phiếu mới hoặc ghi đè phiếu cũ.
+        const existing=await getDocFromServer(ref).catch(()=>null);
+        if(!existing?.exists()||existing.data().submittedByUid!==user.uid||existing.data().description!==description||existing.data().category!==category||existing.data().date!==date||existing.data().weekLabel!==weekLabel||existing.data().type!==type) throw writeError;
+        throw new Error('Phiếu có nội dung này đã tồn tại. Xem mục Phiếu đã gửi; không gửi trùng.');
+      }
+      const saved=await getDocFromServer(ref);
+      if(!saved.exists()||saved.metadata.fromCache||saved.metadata.hasPendingWrites||saved.data().submittedByUid!==user.uid||saved.data().description!==description)throw new Error('Chưa xác minh được phiếu trên máy chủ. Kiểm tra Phiếu đã gửi trước khi thử lại.');
+      console.info('MONITOR_REPORT_SUBMIT_OK',type);
+      showToast('Đã gửi phiếu đến Trung tâm kiểm duyệt GVCN!');
+    }catch(err){console.error('MONITOR_REPORT_SUBMIT_ERROR',err instanceof Error?err.message:'unknown');throw err;}
+  };
+
+function getMonitorAttendanceDraftId(date: string, session: string): string {
+  const s = session.toLowerCase().includes('chiều') || session.toLowerCase() === 'pm' ? 'pm' : 'am';
+  return `attendance_${date}_${s}`;
+}
+
+  const handleSaveMonitorAttendanceDraft = async (date: string, session: string, draftData: any): Promise<boolean> => {
+    if (!user || !isRealMonitor || !officerMembership) throw new Error('Hãy đăng nhập tài khoản Lớp trưởng thật để lưu nháp.');
+    const live = await getDocFromServer(doc(db,'officer_memberships',user.uid));
+    const membership = live.data() as OfficerMembershipRecord | undefined;
+    if (!membership?.active || !membership.roles?.includes('lop_truong')) throw new Error('Quyền Lớp trưởng không hợp lệ.');
+    const draftId = getMonitorAttendanceDraftId(date, session);
+    console.info('[MONITOR_DRAFT_SAVE_START]', draftId);
+    try {
+      const ref = doc(db, 'users', membership.teacherUid, 'workspaces', membership.workspaceId, 'monitor_attendance_drafts', draftId);
+      const existingSnap = await getDocFromServer(ref).catch(() => null);
+      if (existingSnap?.exists()) {
+        await updateDoc(ref, {
+          draftData,
+          date,
+          session,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ownerUid: membership.teacherUid,
+          date,
+          session,
+          draftData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      console.info('[MONITOR_DRAFT_WRITE_OK]', draftId);
+      const saved = await getDocFromServer(ref);
+      if (!saved.exists() || saved.metadata.fromCache) throw new Error('Chưa xác minh được bản nháp trên máy chủ.');
+      console.info('[MONITOR_DRAFT_SERVER_VERIFY]', draftId);
+      showToast('Đã lưu nháp điểm danh lên máy chủ thành công!');
+      return true;
+    } catch (err) {
+      console.error('[MONITOR_DRAFT_ERROR]', err instanceof Error ? err.message : 'unknown');
+      throw err;
+    }
+  };
+
+  const handleRestoreMonitorAttendanceDraft = async (date: string, session: string): Promise<any> => {
+    if (!user || !isRealMonitor || !officerMembership) throw new Error('Hãy đăng nhập tài khoản Lớp trưởng thật để khôi phục nháp.');
+    const draftId = getMonitorAttendanceDraftId(date, session);
+    try {
+      const ref = doc(db, 'users', officerMembership.teacherUid, 'workspaces', officerMembership.workspaceId, 'monitor_attendance_drafts', draftId);
+      const snap = await getDocFromServer(ref);
+      if (!snap.exists()) {
+        return null;
+      }
+      console.info('[MONITOR_DRAFT_RESTORE_OK]', draftId);
+      showToast('Đã khôi phục bản nháp điểm danh từ máy chủ!');
+      const data = snap.data();
+      const serverTime = data.updatedAt?.toDate ? data.updatedAt.toDate().toLocaleTimeString('vi-VN') : (data.createdAt?.toDate ? data.createdAt.toDate().toLocaleTimeString('vi-VN') : null);
+      return { draftData: data.draftData, serverTime };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('permission') || msg.includes('Missing or insufficient') || msg.includes('permissions')) {
+        throw new Error('Lỗi phân quyền: Không có quyền truy cập bản nháp trên máy chủ.');
+      }
+      if (msg.includes('network') || msg.includes('offline') || msg.includes('unavailable')) {
+        throw new Error('Lỗi kết nối mạng: Không thể kết nối tới máy chủ Firestore.');
+      }
+      throw err;
+    }
+  };
+
+  const handleDeleteMonitorAttendanceDraft = async (date: string, session: string): Promise<boolean> => {
+    if (!user || !isRealMonitor || !officerMembership) throw new Error('Hãy đăng nhập tài khoản Lớp trưởng thật để xóa nháp.');
+    const draftId = getMonitorAttendanceDraftId(date, session);
+    try {
+      const ref = doc(db, 'users', officerMembership.teacherUid, 'workspaces', officerMembership.workspaceId, 'monitor_attendance_drafts', draftId);
+      await deleteDoc(ref);
+      console.info('[MONITOR_DRAFT_DELETE_OK]', draftId);
+      showToast('Đã xóa bản nháp điểm danh trên máy chủ!');
+      return true;
+    } catch (err) {
+      console.error('[MONITOR_DRAFT_DELETE_ERROR]', err);
+      throw err;
+    }
+  };
+
+  const handleSubmitMonitorAttendanceSummary = async (payload: MonitorAttendancePayload) => {
+    const counts=[payload.presentCount,payload.excusedCount,payload.unexcusedCount,payload.lateCount,payload.unverifiedCount,payload.unknownCount];
+    if(counts.some(n=>!Number.isInteger(n)||n<0)||payload.totalStudents!==students.length||payload.lateCount>payload.presentCount||payload.presentCount+payload.excusedCount+payload.unexcusedCount+payload.unverifiedCount+payload.unknownCount!==payload.totalStudents||payload.unknownCount===payload.totalStudents)throw new Error('Số liệu chuyên cần không khớp sĩ số.');
+    const description=[`Buổi ${payload.session} — Có mặt (gồm đi muộn): ${payload.presentCount}/${payload.totalStudents}`,`Vắng CP: ${payload.excusedCount}`,`Vắng KP: ${payload.unexcusedCount}`,`Đi muộn: ${payload.lateCount}`,`Vắng chưa xác minh: ${payload.unverifiedCount}`,`Chưa ghi nhận: ${payload.unknownCount}`,payload.details,payload.issuesForTeacher].filter(Boolean).join(' | ');
+    await writeMonitorTicket('diem_danh',payload.date,payload.weekLabel,`${payload.direct?'Điểm danh nhanh':'Báo cáo tổng hợp chuyên cần'} (${payload.session})${payload.unknownCount?' – Tạm thời':''}`,description,payload.direct, {
+      session: payload.session,
+      totalStudents: payload.totalStudents,
+      presentCount: payload.presentCount,
+      excusedCount: payload.excusedCount,
+      unexcusedCount: payload.unexcusedCount,
+      lateCount: payload.lateCount,
+      unverifiedCount: payload.unverifiedCount,
+      attendanceDetails: payload.attendanceDetails || [],
     });
-    showToast('Đã gửi báo cáo tình hình lớp vào Trung tâm kiểm duyệt của GVCN!');
+  };
+  const handleSubmitMonitorClassReport = async (payload: {date:string;weekLabel:string;generalSituation:string;studyAndDiscipline:string;upcomingTasks:string;positiveHighlights:string;teacherSupportProposals:string}) => {
+    if(!payload.generalSituation.trim())throw new Error('Nhập tình hình chung.');
+    const sections=[`1. Tình hình chung: ${payload.generalSituation}`,payload.studyAndDiscipline&&`2. Học tập & nề nếp: ${payload.studyAndDiscipline}`,payload.upcomingTasks&&`3. Công việc: ${payload.upcomingTasks}`,payload.positiveHighlights&&`4. Việc tích cực: ${payload.positiveHighlights}`,payload.teacherSupportProposals&&`5. Đề xuất GVCN: ${payload.teacherSupportProposals}`].filter(Boolean);
+    await writeMonitorTicket('ne_nep',payload.date,payload.weekLabel.trim(),`Báo cáo tình hình lớp (${payload.weekLabel.trim()})`,sections.join('\n'));
+  };
+
+  const handleProposeVerification = async (ticketId: string, verificationData: { status: 'cp' | 'kp' | 'pending'; note: string }) => {
+    if (!user || !isRealMonitor || !officerMembership) throw new Error('Hãy đăng nhập tài khoản Lớp trưởng thật để gửi đề xuất xác minh.');
+    const live = await getDocFromServer(doc(db,'officer_memberships',user.uid));
+    const membership = live.data() as OfficerMembershipRecord | undefined;
+    if (!membership?.active || !membership.roles?.includes('lop_truong') || membership.teacherUid!==officerMembership.teacherUid || membership.workspaceId!==officerMembership.workspaceId) throw new Error('Quyền Lớp trưởng không còn hợp lệ.');
+    const ticketRef = doc(db, 'users', membership.teacherUid, 'workspaces', membership.workspaceId, 'tickets', ticketId);
+    await updateDoc(ticketRef, {
+      verificationProposal: {
+        status: verificationData.status,
+        note: verificationData.note,
+        proposedByUid: user.uid,
+        proposedByTitle: `Lớp trưởng (${membership.studentName})`,
+        proposedAtMs: Date.now(),
+      },
+      updatedAt: serverTimestamp(),
+    });
+    showToast('Đã gửi đề xuất xác minh đến GVCN thành công.');
   };
 
   // Cán bộ lớp chỉnh sửa & gửi lại phiếu đang ở trạng thái GVCN yêu cầu sửa (needs_revision -> pending)
@@ -4626,11 +5393,18 @@ export default function App() {
   };
 
   const handleSaveFlexibleConfig = async (nextConfig: FlexibleEmulationConfig, reason: string) => {
-    if (!user || isRealOfficer || activeRoleId !== 'gvcn') {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId) {
       showToast('Chỉ GVCN mới được phép cập nhật quy chế thi đua.', 'error');
       return;
     }
-    const nextVersion = Math.max(1, (flexibleConfig.version || 0) + 1);
+    if (flexibleConfig.ownerUid !== user.uid || flexibleConfig.workspaceId !== classWorkspaceId ||
+        !Number.isSafeInteger(flexibleConfig.version) || flexibleConfig.version < 1 || flexibleConfig.version >= 100000 ||
+        nextConfig.version !== flexibleConfig.version || nextConfig.updatedAtMs !== flexibleConfig.updatedAtMs ||
+        (nextConfig.emulationMethod !== 'abc' && nextConfig.emulationMethod !== 'flexible_points')) {
+      showToast('Quy chế không hợp lệ hoặc bản nháp đã cũ; hãy tải lại trước khi lưu.', 'error');
+      return;
+    }
+    const nextVersion = flexibleConfig.version + 1;
     const nowMs = Date.now();
     const cleanPayload = {
       ownerUid: user.uid,
@@ -4673,62 +5447,60 @@ export default function App() {
         'flexible_emulation_config',
         'current'
       );
-      const existingCurrent = await getDoc(currentRef);
-      if (existingCurrent.exists()) {
-        await updateDoc(currentRef, {
-          ...cleanPayload,
-          updatedAt: serverTimestamp(),
+      const versionRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config', `v_${nextVersion}`);
+      const auditRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_audit_logs', `flog_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`);
+      // Read a server-confirmed history before initial creation. Do not recreate current over orphaned history.
+      const liveHistory = await getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config'));
+      if (!isVerifiedPreviewSnapshot(liveHistory.metadata)) throw new Error('Chưa xác minh được lịch sử quy chế trên máy chủ.');
+      const liveCurrent = liveHistory.docs.find(d => d.id === 'current');
+      if (!liveCurrent && liveHistory.docs.length > 0) throw new Error('Thiếu bản quy chế hiện tại nhưng còn lịch sử; cần đối chiếu trước khi lưu.');
+      if (liveHistory.docs.some(d => d.id !== 'current' && Number(d.data().version) > flexibleConfig.version)) throw new Error('Lịch sử có phiên bản mới hơn bản hiện tại; cần đối chiếu trước khi lưu.');
+      await runTransaction(db, async tx => {
+        const [existingCurrent, existingVersion] = await Promise.all([tx.get(currentRef), tx.get(versionRef)]);
+        if (existingVersion.exists()) throw new Error(`Quy chế v${nextVersion} đã tồn tại; không ghi đè lịch sử.`);
+        if (existingCurrent.exists()) {
+          const raw = existingCurrent.data();
+          if (!liveCurrent || stableSnapshot(raw) !== stableSnapshot(liveCurrent.data()) ||
+              raw.ownerUid !== user.uid || raw.workspaceId !== classWorkspaceId ||
+              raw.version !== flexibleConfig.version || raw.updatedAtMs !== flexibleConfig.updatedAtMs) {
+            throw new Error('Quy chế đã thay đổi; hãy tải lại trước khi lưu.');
+          }
+          tx.update(currentRef, {...cleanPayload, updatedAt: serverTimestamp()});
+        } else {
+          if (liveCurrent || flexibleConfig.id === 'current' || flexibleConfig.version !== 1) throw new Error('Quy chế hiện tại không còn khớp; không tự tạo lại.');
+          tx.set(currentRef, {...cleanPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp()});
+        }
+        tx.set(versionRef, {...cleanPayload, createdAt: serverTimestamp(), updatedAt: serverTimestamp()});
+        tx.set(auditRef, {
+          ownerUid: user.uid, workspaceId: classWorkspaceId,
+          action: 'Cập nhật quy chế Thi đua linh hoạt 360', targetType: 'config', targetId: `v_${nextVersion}`,
+          studentId: '', weekId: buildWeekId(cleanPayload.effectiveFromWeek),
+          summary: `Lưu quy chế v${nextVersion} (Điểm nền ${cleanPayload.basePoints}đ, VP thường -${cleanPayload.commonViolationPoints}đ, Phát biểu +${cleanPayload.speakingPoints}đ, áp dụng từ Tuần ${cleanPayload.effectiveFromWeek}).`.slice(0, 600),
+          reason: String(reason || '').slice(0, 600),
+          beforeJson: JSON.stringify({version: flexibleConfig.version, emulationMethod: flexibleConfig.emulationMethod}),
+          afterJson: JSON.stringify({version: nextVersion, emulationMethod: cleanPayload.emulationMethod}),
+          actorUid: user.uid, actorEmail: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+          timestampMs: nowMs, createdAt: serverTimestamp(),
         });
-      } else {
-        await setDoc(currentRef, {
-          ...cleanPayload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      const versionRef = doc(
-        db,
-        'users',
-        user.uid,
-        'workspaces',
-        classWorkspaceId,
-        'flexible_emulation_config',
-        `v_${nextVersion}`
-      );
-      await setDoc(versionRef, {
-        ...cleanPayload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
-
-      await appendFlexibleAuditLog({
-        action: 'Cập nhật quy chế Thi đua linh hoạt 360',
-        targetType: 'config',
-        targetId: `v_${nextVersion}`,
-        weekId: buildWeekId(cleanPayload.effectiveFromWeek),
-        summary: `Lưu quy chế v${nextVersion} (Điểm nền ${cleanPayload.basePoints}đ, VP thường -${cleanPayload.commonViolationPoints}đ, Phát biểu +${cleanPayload.speakingPoints}đ, áp dụng từ Tuần ${cleanPayload.effectiveFromWeek}).`,
-        reason,
-        before: { version: flexibleConfig.version, emulationMethod: flexibleConfig.emulationMethod },
-        after: { version: nextVersion, emulationMethod: cleanPayload.emulationMethod },
-      });
-
       showToast(`Đã lưu quy chế Thi đua linh hoạt 360 phiên bản v${nextVersion}!`);
     } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.WRITE,
-        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_config/current`
-      );
+      showToast(err instanceof Error ? err.message : 'Không lưu được quy chế. Hãy kiểm tra lại kết nối.', 'error');
+      console.warn('FLEX_CONFIG_TRANSACTION_ERROR', err);
     }
   };
 
-  const handleSwitchEmulationMethod = async (method: EmulationMethod) => {
-    if (method === flexibleConfig.emulationMethod) return;
-    await handleSaveFlexibleConfig(
-      { ...flexibleConfig, emulationMethod: method },
-      `Chuyển phương thức thi đua sang ${method === 'flexible_points' ? 'Thi đua linh hoạt 360' : 'Thi đua xếp loại A, B, C'} (bảo toàn 100% dữ liệu cũ).`
-    );
+  // TD-FAST-02B.1A: check existing candidates before either approval path.
+  // A future server-enforced approval lock is still needed for direct-write bypasses.
+  const getFlexibleDuplicateCandidates = async (record: FlexibleEmulationRecord) => {
+    const refs = collection(db, 'users', user!.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_records');
+    const fields: Array<['studentCode' | 'studentId', string]> = [];
+    if (record.studentCode) fields.push(['studentCode', record.studentCode]);
+    if (record.studentId) fields.push(['studentId', record.studentId]);
+    if (!fields.length) throw new Error('Thiếu mã học sinh để kiểm tra trùng sự việc.');
+    const snapshots = await Promise.all(fields.map(([field, value]) => getDocsFromServer(query(refs, where(field, '==', value)))));
+    return Array.from(new Map(snapshots.flatMap(snap => snap.docs.map(d => [d.id, d.ref] as const))).values())
+      .filter(ref => ref.id !== record.id);
   };
 
   const handleApproveFlexibleRecord = async (
@@ -4736,14 +5508,13 @@ export default function App() {
     approvedPoint: number,
     note?: string
   ) => {
-    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId) {
+      throw new Error('Không đủ quyền GVCN để duyệt phiếu.');
+    }
     if (isFlexibleWeekLocked(record.weekNumber)) {
       showToast(`Tuần ${record.weekNumber} đã chốt điểm. Hãy mở khóa tuần (ghi rõ lý do) trước khi duyệt điều chỉnh.`, 'error');
-      return;
+      throw new Error(`Tuần ${record.weekNumber} đã chốt điểm.`);
     }
-    const nowMs = Date.now();
-    const isExcused = record.eventType === 'excused_absence';
-    const finalPoint = isExcused ? 0 : Math.max(0, Number(approvedPoint) || 0);
     const recRef = doc(
       db,
       'users',
@@ -4754,40 +5525,78 @@ export default function App() {
       record.id
     );
     try {
-      await updateDoc(recRef, {
-        status: 'approved',
-        configuredPoint: isExcused ? 0 : record.configuredPoint,
-        approvedPoint: finalPoint,
-        severity: isExcused ? 'neutral' : record.severity,
-        approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
-        approvedByUid: user.uid,
-        approvedAtMs: nowMs,
-        adjustmentReason: (note || record.adjustmentReason || '').slice(0, 600),
-        updatedAtMs: nowMs,
-        updatedAt: serverTimestamp(),
+      const nowMs = Date.now();
+      const isExcused = record.eventType === 'excused_absence';
+      if (!Number.isSafeInteger(record.weekNumber) || record.weekNumber < 1 || record.weekNumber > 35) throw new Error('Tuần của phiếu không hợp lệ.');
+      const weekRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_weeks', buildWeekId(record.weekNumber));
+      const scope = { ownerUid: user.uid, workspaceId: classWorkspaceId, academicYearId: classConfig.schoolYear };
+
+      const duplicateRefs = await getFlexibleDuplicateCandidates(record);
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(recRef);
+        if (!snap.exists()) {
+          throw new Error('Bản ghi thi đua không còn tồn tại trên máy chủ.');
+        }
+        const data = { ...snap.data(), id: snap.id } as FlexibleEmulationRecord;
+        const weekSnap = await transaction.get(weekRef);
+        const finalPoint = validateFlexibleApprovalTransaction(record, data, weekSnap.exists() ? weekSnap.data() as FlexibleWeekSnapshot : null, scope, approvedPoint);
+
+        const peers = await Promise.all(duplicateRefs.map(ref => transaction.get(ref)));
+        if (peers.some(peer => peer.exists() && isSuspectedDuplicate(data, peer.data() as FlexibleEmulationRecord))) {
+          throw new Error('Nghi trùng sự việc: hãy đối chiếu và hủy/từ chối phiếu trùng trước khi duyệt.');
+        }
+
+        transaction.update(recRef, {
+          status: 'approved',
+          configuredPoint: isExcused ? 0 : data.configuredPoint,
+          approvedPoint: finalPoint,
+          severity: isExcused ? 'neutral' : data.severity,
+          approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+          approvedByUid: user.uid,
+          approvedAtMs: nowMs,
+          adjustmentReason: (note || data.adjustmentReason || '').slice(0, 600),
+          updatedAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+        const auditRef = doc(
+          db,
+          'users',
+          user.uid,
+          'workspaces',
+          classWorkspaceId,
+          'flexible_emulation_audit_logs',
+          `flog_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+        );
+
+        transaction.set(auditRef, {
+          ownerUid: user.uid,
+          workspaceId: classWorkspaceId,
+          action: (isExcused ? 'Xác nhận Vắng có phép (0đ)' : 'Phê duyệt ghi nhận thi đua').slice(0, 120),
+          targetType: 'record',
+          targetId: record.id.slice(0, 128),
+          studentId: String(record.studentId || '').slice(0, 60),
+          weekId: String(record.weekId || '').slice(0, 40),
+          summary: `${record.studentName} (${record.weekLabel}): ${record.originalContent} (${isExcused ? '0đ' : `${finalPoint}đ`}).`.slice(0, 600),
+          reason: String(note || '').slice(0, 600),
+          beforeJson: JSON.stringify({ status: record.status, approvedPoint: record.approvedPoint }).slice(0, 3000),
+          afterJson: JSON.stringify({ status: 'approved', approvedPoint: finalPoint }).slice(0, 3000),
+          actorUid: user.uid,
+          actorEmail: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+          timestampMs: nowMs,
+          createdAt: serverTimestamp(),
+        });
       });
-      await appendFlexibleAuditLog({
-        action: isExcused ? 'Xác nhận Vắng có phép (0đ)' : 'Phê duyệt ghi nhận thi đua',
-        targetType: 'record',
-        targetId: record.id,
-        studentId: record.studentId,
-        weekId: record.weekId,
-        summary: `${record.studentName} (${record.weekLabel}): ${record.originalContent} (${isExcused ? '0đ' : `${finalPoint}đ`}).`,
-        reason: note || '',
-        before: { status: record.status, approvedPoint: record.approvedPoint },
-        after: { status: 'approved', approvedPoint: finalPoint },
-      });
+
       showToast(
         isExcused
           ? `Đã xác nhận Vắng có phép (0 điểm) cho ${record.studentName}.`
           : `Đã phê duyệt ghi nhận cho ${record.studentName}.`
       );
     } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
-      );
+      const msg = err instanceof Error ? err.message : 'Lỗi phê duyệt bản ghi.';
+      showToast(msg, 'error');
+      console.warn('FLEX_APPROVE_TRANSACTION_ERROR', record.id, err);
+      throw err;
     }
   };
 
@@ -4800,14 +5609,22 @@ export default function App() {
         skippedLocked += 1;
         continue;
       }
-      const pts = Math.max(0, Number(rec.configuredPoint) * Math.max(1, Number(rec.quantity) || 1));
-      await handleApproveFlexibleRecord(rec, pts, 'Duyệt hàng loạt lỗi thông thường hợp lệ.');
+      let pts = 0;
+      if (rec.eventType === 'excused_absence') {
+        pts = 0;
+      } else if (rec.eventType === 'other_bonus') {
+        pts = Number(rec.approvedPoint) || 0;
+        if (pts <= 0) continue;
+      } else {
+        pts = Math.max(0, Number(rec.configuredPoint) * Math.max(1, Number(rec.quantity) || 1));
+      }
+      await handleApproveFlexibleRecord(rec, pts, 'Duyệt hàng loạt Thi đua linh hoạt 360.');
       okCount += 1;
     }
     if (skippedLocked > 0) {
       showToast(`Đã duyệt ${okCount} bản ghi; bỏ qua ${skippedLocked} bản ghi thuộc tuần đã chốt.`, 'error');
     } else if (okCount > 0) {
-      showToast(`Đã duyệt hàng loạt ${okCount} lỗi thông thường hợp lệ.`);
+      showToast(`Đã duyệt hàng loạt thành công ${okCount} bản ghi Thi đua linh hoạt 360.`);
     }
   };
 
@@ -4869,19 +5686,15 @@ export default function App() {
     targetType: 'excused_absence' | 'unexcused_absence',
     reason: string
   ) => {
-    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId) throw new Error('Không đủ quyền GVCN.');
     if (isFlexibleWeekLocked(record.weekNumber)) {
       showToast(`Tuần ${record.weekNumber} đã chốt điểm. Hãy mở khóa tuần (ghi rõ lý do) trước khi chuyển đổi trạng thái nghỉ học.`, 'error');
       return;
     }
-    const patch = buildAbsenceConversionPatch({
-      record,
-      targetType,
-      reason,
-      config: flexibleConfig,
-      actorEmail: user.email || classConfig.teacherName || 'GVCN',
-      actorUid: user.uid,
-    });
+    const scope = {ownerUid: user.uid, workspaceId: classWorkspaceId, academicYearId: classConfig.schoolYear};
+    if (!Number.isSafeInteger(record.weekNumber) || record.weekNumber < 1 || record.weekNumber > 35) throw new Error('Tuần không hợp lệ.');
+    const weekRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_weeks', buildWeekId(record.weekNumber));
+    let patch: Partial<FlexibleEmulationRecord> = {};
     const recRef = doc(
       db,
       'users',
@@ -4892,9 +5705,33 @@ export default function App() {
       record.id
     );
     try {
-      await updateDoc(recRef, {
-        ...patch,
-        updatedAt: serverTimestamp(),
+      // CP is always neutral. KP must use verified history of the event week.
+      let historicalConfig: FlexibleEmulationConfig | null = null;
+      if (targetType === 'unexcused_absence') {
+        const live = await getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config'));
+        const history = isVerifiedPreviewSnapshot(live.metadata) ? live.docs.filter(d => d.id !== 'current').map(d => ({...d.data() as FlexibleEmulationConfig, id: d.id})) : undefined;
+        const resolved = resolveHistoricalFlexibleWeek(history, record.weekNumber, scope);
+        if (!resolved.config?.id) throw new Error(resolved.error || 'Thiếu quy chế lịch sử.');
+        historicalConfig = resolved.config;
+      }
+      const duplicateRefs = await getFlexibleDuplicateCandidates(record);
+      await runTransaction(db, async transaction => {
+        const snap = await transaction.get(recRef);
+        if (!snap.exists()) throw new Error('Bản ghi không còn tồn tại.');
+        const data = {...snap.data(), id: snap.id} as FlexibleEmulationRecord;
+        const weekSnap = await transaction.get(weekRef);
+        validateFlexibleAbsenceCorrection(record, data, weekSnap.exists() ? weekSnap.data() as FlexibleWeekSnapshot : null, scope, targetType, reason, historicalConfig);
+        if (historicalConfig?.id) {
+          const ruleSnap = await transaction.get(doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config', historicalConfig.id));
+          if (!ruleSnap.exists() || stableSnapshot({...ruleSnap.data(), id: ruleSnap.id}) !== stableSnapshot(historicalConfig)) throw new Error('Quy chế đã thay đổi.');
+        }
+        patch = buildAbsenceConversionPatch({record: data, targetType, reason, config: historicalConfig || flexibleConfig, actorEmail: user.email || classConfig.teacherName || 'GVCN', actorUid: user.uid});
+        if (historicalConfig) patch.configVersion = historicalConfig.version;
+        const peers = await Promise.all(duplicateRefs.map(ref => transaction.get(ref)));
+        if ((targetType === 'unexcused_absence' || data.status !== 'approved') && peers.some(peer => peer.exists() && isSuspectedDuplicate(data, peer.data() as FlexibleEmulationRecord))) {
+          throw new Error('Nghi trùng sự việc: cần đối chiếu trước khi chuyển trạng thái.');
+        }
+        transaction.update(recRef, { ...patch, updatedAt: serverTimestamp() });
       });
       await appendFlexibleAuditLog({
         action:
@@ -4911,11 +5748,13 @@ export default function App() {
           eventType: record.eventType,
           categoryId: record.categoryId,
           approvedPoint: record.approvedPoint,
+          configVersion: record.configVersion,
         },
         after: {
           eventType: patch.eventType,
           categoryId: patch.categoryId,
           approvedPoint: patch.approvedPoint,
+          configVersion: patch.configVersion ?? record.configVersion,
         },
       });
       showToast(
@@ -4924,11 +5763,8 @@ export default function App() {
           : `Đã chuyển sang Vắng không phép (-${patch.approvedPoint}đ) cho ${record.studentName}.`
       );
     } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
-      );
+      showToast(err instanceof Error ? err.message : 'Không chuyển được trạng thái chuyên cần.', 'error');
+      throw err;
     }
   };
 
@@ -4942,15 +5778,12 @@ export default function App() {
       await handleConvertFlexibleAbsence(record, 'excused_absence', reason);
       return;
     }
-    if (isFlexibleWeekLocked(record.weekNumber)) {
-      showToast(`Tuần ${record.weekNumber} đã chốt điểm.`, 'error');
-      return;
+    const wk = parseWeekNumber(record.weekNumber);
+    if (isFlexibleWeekLocked(wk)) {
+      showToast(`Tuần ${wk} đã chốt điểm. Không thể thay đổi khi chưa mở khóa tuần.`, 'error');
+      throw new Error(`Tuần ${wk} đã chốt điểm.`);
     }
-    const nowMs = Date.now();
-    const pts =
-      nextType === 'special_violation'
-        ? Number(flexibleConfig.specialViolations[0]?.points) || 50
-        : Number(flexibleConfig.commonViolationPoints) || 10;
+
     const recRef = doc(
       db,
       'users',
@@ -4960,43 +5793,100 @@ export default function App() {
       'flexible_emulation_records',
       record.id
     );
+
     try {
-      await updateDoc(recRef, {
-        eventType: nextType,
-        severity: nextType === 'special_violation' ? 'special' : 'normal',
-        configuredPoint: pts,
-        approvedPoint: pts * Math.max(1, Number(record.quantity) || 1),
-        status: 'approved',
-        approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
-        approvedByUid: user.uid,
-        approvedAtMs: nowMs,
-        adjustmentReason: reason.slice(0, 600),
-        updatedAtMs: nowMs,
-        updatedAt: serverTimestamp(),
+      const nowMs = Date.now();
+      const resolvedConfig = resolveConfigForWeek(
+        flexibleConfig,
+        flexibleConfigHistory,
+        record.weekNumber || wk
+      );
+      let pts = Number(record.configuredPoint);
+      if (!Number.isFinite(pts) || pts < 0) {
+        if (nextType === 'special_violation') {
+          const matchedSp = (resolvedConfig.specialViolations || []).find(
+            (s: { id?: string; name?: string; points?: number }) => s.id === record.categoryId || s.name === record.categoryName
+          );
+          pts = matchedSp ? Number(matchedSp.points) : Number(resolvedConfig.specialViolations[0]?.points) || 0;
+        } else {
+          pts = Number(resolvedConfig.commonViolationPoints) || 0;
+        }
+      }
+      const finalPoint = Math.max(0, pts * Math.max(1, Number(record.quantity) || 1));
+
+      const duplicateRefs = await getFlexibleDuplicateCandidates(record);
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(recRef);
+        if (!snap.exists()) {
+          throw new Error('Bản ghi thi đua không còn tồn tại trên máy chủ.');
+        }
+        const data = snap.data() as FlexibleEmulationRecord;
+        if (data.status === 'approved') {
+          throw new Error('Bản ghi này đã được phê duyệt trước đó.');
+        }
+        if (isFlexibleWeekLocked(data.weekNumber || wk)) {
+          throw new Error(`Tuần ${data.weekNumber || wk} đã chốt điểm.`);
+        }
+
+        const peers = await Promise.all(duplicateRefs.map(ref => transaction.get(ref)));
+        if (peers.some(peer => peer.exists() && isSuspectedDuplicate(data, peer.data() as FlexibleEmulationRecord))) {
+          throw new Error('Nghi trùng sự việc: hãy đối chiếu và hủy/từ chối phiếu trùng trước khi duyệt.');
+        }
+
+        transaction.update(recRef, {
+          eventType: nextType,
+          severity: nextType === 'special_violation' ? 'special' : 'normal',
+          configuredPoint: pts,
+          approvedPoint: finalPoint,
+          status: 'approved',
+          approvedBy: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+          approvedByUid: user.uid,
+          approvedAtMs: nowMs,
+          adjustmentReason: reason.slice(0, 600),
+          updatedAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+
+        const auditRef = doc(
+          db,
+          'users',
+          user.uid,
+          'workspaces',
+          classWorkspaceId,
+          'flexible_emulation_audit_logs',
+          `flog_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+        );
+
+        transaction.set(auditRef, {
+          ownerUid: user.uid,
+          workspaceId: classWorkspaceId,
+          action: 'Phân loại lại & Phê duyệt bản ghi cần xác minh',
+          targetType: 'record',
+          targetId: record.id.slice(0, 128),
+          studentId: String(record.studentId || '').slice(0, 60),
+          weekId: String(record.weekId || '').slice(0, 40),
+          summary: `${record.studentName}: "${record.originalContent}" → ${nextType} (-${finalPoint}đ).`.slice(0, 600),
+          reason: String(reason || '').slice(0, 600),
+          beforeJson: JSON.stringify({ eventType: record.eventType, status: record.status }).slice(0, 3000),
+          afterJson: JSON.stringify({ eventType: nextType, status: 'approved', approvedPoint: finalPoint }).slice(0, 3000),
+          actorUid: user.uid,
+          actorEmail: (user.email || classConfig.teacherName || 'GVCN').slice(0, 200),
+          timestampMs: nowMs,
+          createdAt: serverTimestamp(),
+        });
       });
-      await appendFlexibleAuditLog({
-        action: 'Phân loại lại & Phê duyệt bản ghi cần xác minh',
-        targetType: 'record',
-        targetId: record.id,
-        studentId: record.studentId,
-        weekId: record.weekId,
-        summary: `${record.studentName}: "${record.originalContent}" → ${nextType} (-${pts}đ).`,
-        reason,
-        before: { eventType: record.eventType, status: record.status },
-        after: { eventType: nextType, status: 'approved', approvedPoint: pts },
-      });
+
       showToast(`Đã xác minh và phê duyệt bản ghi cho ${record.studentName}.`);
     } catch (err) {
-      handleFirestoreError(
-        err,
-        OperationType.UPDATE,
-        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_records/${record.id}`
-      );
+      const msg = err instanceof Error ? err.message : 'Lỗi phân loại lại bản ghi.';
+      showToast(msg, 'error');
+      console.warn('FLEX_RECLASSIFY_TRANSACTION_ERROR', record.id, err);
+      throw err;
     }
   };
 
   const handleCancelOwnFlexibleRecord = async (record: FlexibleEmulationRecord) => {
-    if (!user) return;
+    if (!user || (!isRealOfficer && activeRoleId !== 'gvcn')) return;
     const targetOwnerUid = isRealOfficer && officerMembership ? officerMembership.teacherUid : user.uid;
     const targetWsId = isRealOfficer && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
     const recRef = doc(
@@ -5024,49 +5914,103 @@ export default function App() {
     }
   };
 
-  const handleLockFlexibleWeek = async (weekNumber: number) => {
-    if (!user || isRealOfficer || activeRoleId !== 'gvcn') return;
-    const wk = parseWeekNumber(weekNumber);
-    const snapshot = buildFlexibleWeekLockSnapshot({
-      ownerUid: user.uid,
-      workspaceId: classWorkspaceId,
-      weekNumber: wk,
-      students,
-      records: flexibleRecords,
-      config: flexibleConfig,
-      teamHistory: flexibleTeamHistory,
-      lockedBy: user.email || classConfig.teacherName || 'GVCN',
-    });
-    const { id: docId, ...payloadWithoutId } = snapshot;
-    const weekRef = doc(
-      db,
-      'users',
-      user.uid,
-      'workspaces',
-      classWorkspaceId,
-      'flexible_emulation_weeks',
-      docId
-    );
+  const handleLockFlexibleWeek = async (weekNumber: number, completion: FlexibleWeekCompletion) => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId) return;
+    if (!Number.isSafeInteger(weekNumber) || weekNumber < 1 || weekNumber > 35) { showToast('Tuần không hợp lệ.', 'error'); return; }
+    const wk = weekNumber;
+    const scope = {ownerUid: user.uid, workspaceId: classWorkspaceId, academicYearId: classConfig.schoolYear};
+    const selected = resolveHistoricalFlexibleWeek(teacherVerifiedHistory, wk, scope);
+    if (!selected.config || isFlexibleWeekLocked(wk)) {
+      showToast(selected.error || 'Tuần đã chốt, không ghi đè.', 'error'); return;
+    }
     try {
-      const existingSnap = await getDoc(weekRef);
-      if (existingSnap.exists()) {
-        await updateDoc(weekRef, {
-          ...payloadWithoutId,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(weekRef, {
-          ...payloadWithoutId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      const live = await getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config'));
+      const verified = isVerifiedPreviewSnapshot(live.metadata) ? live.docs.filter(d => d.id !== 'current').map(d => ({...d.data() as FlexibleEmulationConfig, id: d.id})) : undefined;
+      const resolved = resolveHistoricalFlexibleWeek(verified, wk, scope);
+      if (!resolved.config?.id || stableSnapshot(resolved.config) !== stableSnapshot(selected.config)) {
+        showToast(resolved.error || 'Quy chế vừa thay đổi; kiểm tra lại bảng xếp hạng trước khi chốt.', 'error'); return;
       }
+      const liveCurrentRule = live.docs.find(d => d.id === 'current');
+      if (!liveCurrentRule || liveCurrentRule.data().ownerUid !== user.uid || liveCurrentRule.data().workspaceId !== classWorkspaceId) throw new Error('Chưa xác minh được quy chế hiện tại; không chốt tuần.');
+      const selectedRule = resolved.config;
+      const ruleRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_config', selectedRule.id!);
+      // Read the entire scoped collection to catch malformed week ids as well as pending records.
+      const liveRecords = await getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_records'));
+      if (!isVerifiedPreviewSnapshot(liveRecords.metadata)) throw new Error('Chưa xác minh được dữ liệu phiếu trên máy chủ.');
+      const weekDocs = liveRecords.docs.filter(d => d.data().weekNumber === wk || d.data().weekId === buildWeekId(wk));
+      const serverRecords = weekDocs.map(d => ({...d.data(), id: d.id} as FlexibleEmulationRecord));
+      validateFlexibleWeekCloseRecords(serverRecords, wk, scope);
+      const shownRecords = flexibleRecords.filter(r => r.weekNumber === wk || r.weekId === buildWeekId(wk));
+      const signature = (rows: FlexibleEmulationRecord[]) => stableSnapshot([...rows].sort((a,b) => a.id.localeCompare(b.id)));
+      if (signature(serverRecords) !== signature(shownRecords)) throw new Error('Phiếu tuần vừa thay đổi. Hãy tải lại bảng trước khi chốt.');
+      if (!canonicalReadReady) throw new Error('Chưa xác minh được dữ liệu lớp; không chốt tuần.');
+      // Re-read roster and team assignment history; the session acknowledgement must match what is being closed.
+      const [liveStudents, liveTeams] = await Promise.all([
+        getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'students')),
+        getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_team_history')),
+      ]);
+      if (!isVerifiedPreviewSnapshot(liveStudents.metadata) || !isVerifiedPreviewSnapshot(liveTeams.metadata)) throw new Error('Chưa xác minh được danh sách tổ trên máy chủ.');
+      const serverStudents = liveStudents.docs.map(d => ({...d.data(), id: d.id} as StudentRecord));
+      const serverTeams = liveTeams.docs.map(d => ({...d.data(), id: d.id} as FlexibleTeamHistoryRecord));
+      const completionKey = buildFlexibleWeekCompletionKey({scope, week: wk, config: selectedRule, students: serverStudents, records: serverRecords, teamHistory: serverTeams});
+      if (!hasFlexibleWeekCompletion(completion, completionKey)) throw new Error('Cần GVCN xác nhận đủ 4 tổ với dữ liệu hiện tại trước khi chốt.');
+      const snapshot = buildFlexibleWeekLockSnapshot({
+        ownerUid: user.uid,
+        workspaceId: classWorkspaceId,
+        weekNumber: wk,
+        students: serverStudents,
+        records: serverRecords,
+        config: resolved.config,
+        teamHistory: serverTeams,
+        lockedBy: user.email || classConfig.teacherName || 'GVCN',
+      });
+      const { id: docId, ...payloadWithoutId } = snapshot;
+      const weekRef = doc(
+        db,
+        'users',
+        user.uid,
+        'workspaces',
+        classWorkspaceId,
+        'flexible_emulation_weeks',
+        docId
+      );
+      await runTransaction(db, async tx => {
+        const [existingSnap, ruleSnap, currentRuleSnap] = await Promise.all([tx.get(weekRef), tx.get(ruleRef), tx.get(liveCurrentRule.ref)]);
+        if (!currentRuleSnap.exists() || stableSnapshot(currentRuleSnap.data()) !== stableSnapshot(liveCurrentRule.data())) throw new Error('Quy chế hiện tại vừa thay đổi trong khi chốt; hãy kiểm tra lại.');
+        if (!ruleSnap.exists() || stableSnapshot({...ruleSnap.data(), id: ruleSnap.id}) !== stableSnapshot(selectedRule)) throw new Error('Quy chế đã thay đổi trên máy chủ, không chốt.');
+        if (existingSnap.exists() && existingSnap.data()?.status === 'locked') throw new Error('Tuần đã chốt trên máy chủ, không ghi đè.');
+        // ZIP141B: historical weeks without packets retain the existing completion path.
+        const packetDocs = await Promise.all([1,2,3,4].map(t=>tx.get(doc(db,'users',user.uid,'workspaces',classWorkspaceId,'flexible_emulation_team_packets',teamPacketId(wk,t)))));
+        const packetRows = packetDocs.map(d=>d.exists()?d.data() as TeamWeeklyPacket:null);
+        requireWeekPackets(packetRows);
+        for (const [i,p] of packetRows.entries()) {
+          if (!p) continue;
+          if(p.ownerUid!==scope.ownerUid || p.workspaceId!==scope.workspaceId || p.academicYearId!==scope.academicYearId || p.weekNumber!==wk || p.teamId!==i+1) throw new Error('Phiếu tổng kết không đúng phạm vi.');
+          const teamRecords=packetRecords(serverRecords,scope,wk,i+1);
+          requirePacketMatch(p,teamRecords,await packetDigest(teamRecords));
+        }
+        const checked = await Promise.all(weekDocs.map(d => tx.get(d.ref)));
+        if (checked.some(d => !d.exists()) || signature(checked.map(d => ({...d.data(), id: d.id} as FlexibleEmulationRecord))) !== signature(serverRecords)) throw new Error('Phiếu tuần đã thay đổi trong khi chốt.');
+
+        const [checkedStudents, checkedTeams] = await Promise.all([
+          Promise.all(liveStudents.docs.map(d=>tx.get(d.ref))),
+          Promise.all(liveTeams.docs.map(d=>tx.get(d.ref))),
+        ]);
+        if ([...checkedStudents, ...checkedTeams].some(d=>!d.exists())) throw new Error('Danh sách thành viên hoặc lịch sử tổ vừa thay đổi.');
+        const transactionKey = buildFlexibleWeekCompletionKey({scope, week: wk, config: selectedRule,
+          students: checkedStudents.map(d=>({...d.data(),id:d.id} as StudentRecord)),
+          records: checked.map(d=>({...d.data(),id:d.id} as FlexibleEmulationRecord)),
+          teamHistory: checkedTeams.map(d=>({...d.data(),id:d.id} as FlexibleTeamHistoryRecord))});
+        if (!hasFlexibleWeekCompletion(completion, transactionKey)) throw new Error('Dữ liệu đã thay đổi, cần xác nhận lại 4 tổ.');
+        if (existingSnap.exists()) tx.update(weekRef, {...payloadWithoutId, updatedAt: serverTimestamp()});
+        else tx.set(weekRef, {...payloadWithoutId, createdAt: serverTimestamp(), updatedAt: serverTimestamp()});
+      });
       await appendFlexibleAuditLog({
         action: 'Chốt điểm Thi đua Linh hoạt Tuần',
         targetType: 'week',
         targetId: docId,
         weekId: docId,
-        summary: `Chốt bảng xếp hạng ${snapshot.weekLabel} (quy chế v${snapshot.configVersion}).`,
+        summary: `Chốt bảng xếp hạng ${snapshot.weekLabel} (quy chế v${snapshot.configVersion}); GVCN xác nhận đủ 4 tổ trong phiên.`,
         after: { status: 'locked', teamCount: snapshot.teamStats.length },
       });
       showToast(`Đã chốt điểm bất biến cho Tuần ${wk}!`);
@@ -5074,7 +6018,7 @@ export default function App() {
       handleFirestoreError(
         err,
         OperationType.WRITE,
-        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_weeks/${docId}`
+        `users/${user.uid}/workspaces/${classWorkspaceId}/flexible_emulation_weeks/${buildWeekId(wk)}`
       );
     }
   };
@@ -5306,6 +6250,38 @@ export default function App() {
     }
   };
 
+  const handleCreateLaborScheduleTicket = async (payload: {
+    type: 'lich_truc_nhat';
+    typeLabel: string;
+    studentName: string;
+    category: string;
+    weekLabel: string;
+    date: string;
+    description: string;
+    submittedByRole: string;
+    submittedByTitle: string;
+    submittedByUid: string;
+    status: 'pending';
+    createdAtMs: number;
+  }): Promise<boolean> => {
+    if (!user) return false;
+    const targetOwnerUid = sessionKind === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
+    const targetWsId = sessionKind === 'officer' && officerMembership ? officerMembership.workspaceId : classWorkspaceId;
+    try {
+      await addDoc(collection(db, 'users', targetOwnerUid, 'workspaces', targetWsId, 'tickets'), {
+        ...payload,
+        ownerUid: targetOwnerUid,
+        version: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${targetOwnerUid}/workspaces/${targetWsId}/tickets`);
+      return false;
+    }
+  };
+
   const handleModerateTicket = async (
     ticket: TicketRecord,
     decision: 'approved' | 'needs_revision' | 'rejected'
@@ -5326,15 +6302,56 @@ export default function App() {
         if (!snap.exists()) {
           throw new Error('Phiếu không còn tồn tại trên hệ thống.');
         }
-        const currentData = snap.data() as TicketRecord;
-        if (currentData.status === 'approved' || currentData.status === 'rejected') {
+        const freshData = {
+          ...snap.data(),
+          id: snap.id,
+        } as TicketRecord;
+        if (freshData.status === 'approved' || freshData.status === 'rejected') {
           throw new Error('Phiếu này đã được xử lý trước đó (chống duyệt trùng lặp).');
         }
-        if (ticket.version && currentData.version && currentData.version !== ticket.version) {
+        if (ticket.version && freshData.version && freshData.version !== ticket.version) {
           throw new Error('Phiên bản phiếu đã thay đổi bởi thao tác khác. Vui lòng tải lại.');
         }
 
-        const nextVersion = (Number(currentData.version) || 1) + 1;
+        let attRef: any = null;
+        let attDocData: any = null;
+
+        if (decision === 'approved' && freshData.type === 'diem_danh') {
+          const syncResult = prepareAttendanceRecordFromTicket(
+            freshData,
+            students,
+            {
+              ownerUid: user.uid,
+              workspaceId: classWorkspaceId,
+              classId: classWorkspaceId,
+              academicYearId: classConfig.schoolYear,
+            }
+          );
+
+          if (!syncResult.success || !syncResult.attendanceRecord) {
+            throw new Error(syncResult.error || 'Lỗi chuẩn hóa dữ liệu điểm danh.');
+          }
+
+          const rec = syncResult.attendanceRecord;
+          const sessionCode = rec.session === 'Sáng' ? 'sang' : 'chieu';
+          const attDocId = `${rec.date}_${sessionCode}`;
+          attRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'attendance', attDocId);
+
+          const existingAttSnap = await transaction.get(attRef);
+          if (existingAttSnap.exists()) {
+            const syncError = validateExistingAttendanceForSync(rec, existingAttSnap.data(), user.uid);
+            if (syncError) throw new Error(syncError);
+            // Cùng nguồn và nội dung khớp: bảo lưu nguyên văn sổ hiện có.
+          } else {
+            attDocData = cleanAttendanceRecordForFirestore(
+              rec, user.uid,
+              `GVCN ${classConfig.teacherName} (Duyệt phiếu Lớp trưởng)`,
+              serverTimestamp()
+            );
+          }
+        }
+
+        const nextVersion = (Number(freshData.version) || 1) + 1;
         transaction.update(ticketRef, {
           status: decision,
           version: nextVersion,
@@ -5345,29 +6362,24 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
 
-        if (decision === 'approved' && currentData.type === 'thu_chi') {
-          if (currentData.category === 'Đề xuất quyết toán') {
+        if (attRef && attDocData) {
+          transaction.set(attRef, {
+            ...attDocData,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (decision === 'approved' && freshData.type === 'thu_chi') {
+          if (freshData.category === 'Đề xuất quyết toán') {
             appliedFundDelta = 0;
           } else {
             appliedFundDelta =
-              currentData.category === 'Chi quỹ'
-                ? -Number(currentData.amount || 0)
-                : Number(currentData.amount || 0);
+              freshData.category === 'Chi quỹ'
+                ? -Number(freshData.amount || 0)
+                : Number(freshData.amount || 0);
           }
         }
       });
-
-      if (decision === 'approved' && ticket.type === 'thu_chi' && appliedFundDelta !== 0) {
-        const configRef = doc(db, 'users', user.uid, 'class_configs', 'active_workspace');
-        await runTransaction(db, async (transaction) => {
-          const cfgSnap = await transaction.get(configRef);
-          const curBal = cfgSnap.exists() ? Number(cfgSnap.data().fundBalance || 0) : 0;
-          transaction.update(configRef, {
-            fundBalance: curBal + appliedFundDelta,
-            updatedAt: serverTimestamp(),
-          });
-        });
-      }
 
       if (decision === 'approved' && ticket.type === 'chi_doan') {
         await addDoc(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'youth'), {
@@ -5419,15 +6431,41 @@ export default function App() {
     if (!ticket.description || !String(ticket.description).trim())
       return { eligible: false, reason: 'Thiếu nội dung mô tả sự việc' };
 
+    if (ticket.type === 'diem_danh') {
+      const desc = String(ticket.description || '');
+      const cat = String(ticket.category || '');
+      if (cat.includes('– Tạm thời') || desc.includes('– Tạm thời')) {
+        return { eligible: false, reason: 'Phiếu điểm danh tạm thời (cần GVCN kiểm tra riêng)' };
+      }
+      const unverifiedMatch = desc.match(/Vắng chưa xác minh:\s*(\d+)/i);
+      const unverifiedVal = unverifiedMatch ? Number(unverifiedMatch[1]) : 0;
+      if (unverifiedVal > 0) {
+        return { eligible: false, reason: 'Phiếu điểm danh có học sinh vắng chưa xác minh lớn hơn 0 (cần GVCN kiểm tra riêng)' };
+      }
+
+      const unknownMatch = desc.match(/Chưa ghi nhận:\s*(\d+)/i);
+      const unknownVal = unknownMatch ? Number(unknownMatch[1]) : 0;
+      if (unknownVal > 0) {
+        return { eligible: false, reason: 'Phiếu điểm danh có học sinh chưa ghi nhận lớn hơn 0 (cần GVCN kiểm tra riêng)' };
+      }
+
+      if (/Vắng chưa xác minh:\s*[1-9]\d*/i.test(desc) || /Chưa ghi nhận:\s*[1-9]\d*/i.test(desc)) {
+        return { eligible: false, reason: 'Phiếu điểm danh có vắng chưa xác minh hoặc chưa ghi nhận lớn hơn 0' };
+      }
+    }
+
     if (ticket.type === 'ne_nep') {
-      if (ticket.emulationGroup === 'severe' || ticket.suggestedGrade === 'C' || ticket.emulationGroup === 'gradeC') {
-        return { eligible: false, reason: 'Phiếu vi phạm mức C / lỗi nặng học kỳ (cần GVCN xem xét riêng)' };
-      }
-      if (!ticket.evidence || !String(ticket.evidence).trim()) {
-        return { eligible: false, reason: 'Thiếu minh chứng / thời điểm xác minh' };
-      }
-      if (!ticket.studentId) {
-        return { eligible: false, reason: 'Thiếu thông tin định danh học sinh' };
+      const isClassReport = ticket.submittedByRole === 'lop_truong' || String(ticket.category || '').toLowerCase().includes('báo cáo tình hình lớp');
+      if (!isClassReport) {
+        if (ticket.emulationGroup === 'severe' || ticket.suggestedGrade === 'C' || ticket.emulationGroup === 'gradeC') {
+          return { eligible: false, reason: 'Phiếu vi phạm mức C / lỗi nặng học kỳ (cần GVCN xem xét riêng)' };
+        }
+        if (!ticket.evidence || !String(ticket.evidence).trim()) {
+          return { eligible: false, reason: 'Thiếu minh chứng / thời điểm xác minh' };
+        }
+        if (!ticket.studentId) {
+          return { eligible: false, reason: 'Thiếu thông tin định danh học sinh' };
+        }
       }
     }
     if (ticket.type === 'thu_chi') {
@@ -5446,6 +6484,7 @@ export default function App() {
 
   const filteredModerationTickets = useMemo(() => {
     return tickets.filter((t) => {
+      if (t.type === 'kiem_tra_ve_sinh' && t.hygieneData?.kind === HYGIENE_INFORMATION_KIND) return false;
       const matchType = modFilterType === 'all' || t.type === modFilterType;
       const matchStatus = modFilterStatus === 'all' || t.status === modFilterStatus;
       return matchType && matchStatus;
@@ -5524,13 +6563,53 @@ export default function App() {
           await runTransaction(db, async (transaction) => {
             const freshSnap = await transaction.get(ticketRef);
             if (!freshSnap.exists()) throw new Error('Phiếu đã bị xóa.');
-            const freshData = freshSnap.data() as TicketRecord;
+            const freshData = {
+              ...freshSnap.data(),
+              id: freshSnap.id,
+            } as TicketRecord;
             const currentVer = Number(freshData.version) || 1;
 
             if (freshData.status !== 'pending' || currentVer !== expectedSnap.version) {
               throw new Error(
                 `Phiếu đã đổi trạng thái (${freshData.status}) hoặc phiên bản cũ (v${expectedSnap.version} -> v${currentVer}).`
               );
+            }
+
+            let attRef: any = null;
+            let attDocData: any = null;
+
+            if (freshData.type === 'diem_danh') {
+              const syncResult = prepareAttendanceRecordFromTicket(
+                freshData,
+                students,
+                {
+                  ownerUid: user.uid,
+                  workspaceId: classWorkspaceId,
+                  classId: classWorkspaceId,
+                  academicYearId: classConfig.schoolYear,
+                }
+              );
+              if (!syncResult.success || !syncResult.attendanceRecord) {
+                throw new Error(syncResult.error || 'Lỗi chuẩn hóa dữ liệu điểm danh.');
+              }
+
+              const rec = syncResult.attendanceRecord;
+              const sessionCode = rec.session === 'Sáng' ? 'sang' : 'chieu';
+              const attDocId = `${rec.date}_${sessionCode}`;
+              attRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'attendance', attDocId);
+
+              const existingAttSnap = await transaction.get(attRef);
+              if (existingAttSnap.exists()) {
+                const syncError = validateExistingAttendanceForSync(rec, existingAttSnap.data(), user.uid);
+                if (syncError) throw new Error(syncError);
+                // Cùng nguồn và nội dung khớp: bảo lưu nguyên văn sổ hiện có.
+              } else {
+                attDocData = cleanAttendanceRecordForFirestore(
+                  rec, user.uid,
+                  `GVCN ${classConfig.teacherName} (Duyệt hàng loạt)`,
+                  serverTimestamp()
+                );
+              }
             }
 
             transaction.update(ticketRef, {
@@ -5544,6 +6623,13 @@ export default function App() {
               updatedAt: serverTimestamp(),
             });
 
+            if (attRef && attDocData) {
+              transaction.set(attRef, {
+                ...attDocData,
+                updatedAt: serverTimestamp(),
+              });
+            }
+
             if (freshData.type === 'thu_chi') {
               if (freshData.category === 'Đề xuất quyết toán') {
                 itemFundDelta = 0;
@@ -5555,20 +6641,6 @@ export default function App() {
               }
             }
           });
-
-          if (tk.type === 'chi_doan') {
-            await addDoc(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'youth'), {
-              ownerUid: user.uid,
-              title: tk.category || 'Hoạt động Chi đoàn',
-              date: tk.date || new Date().toISOString().split('T')[0],
-              participantCount: 0,
-              description: tk.description || '',
-              status: 'Sắp diễn ra',
-              createdAtMs: Date.now(),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }).catch(() => {});
-          }
 
           successCount++;
           totalFundDelta += itemFundDelta;
@@ -6038,6 +7110,39 @@ export default function App() {
       return;
     }
 
+    if (sessionKind === 'teacher' && activeRoleId === 'gvcn') {
+      // Historical roster dates remain blocked until ROSTER-FAST supplies effective-date membership.
+      if (attendanceDate !== localAttendanceDate()) {
+        showToast('Chưa xác định danh sách học sinh theo ngày lịch sử hoặc tương lai. Chờ chức năng biến động sĩ số.', 'error');
+        return;
+      }
+      if (!classWorkspaceId || !classConfigLoaded) {
+        showToast('Chưa xác định lớp học chính thức.', 'error');
+        return;
+      }
+      const prep = prepareDirectAttendanceRecord({ date: attendanceDate, session: attendanceSession, students: targetStudents, draft: dailyAttendanceDraft, ownerUid: user.uid, teacherName: classConfig.teacherName });
+      if (!prep.success || !prep.attendanceRecord) { showToast(prep.error || 'Dữ liệu điểm danh không hợp lệ.', 'error'); return; }
+      const payload = prep.attendanceRecord;
+      setIsSavingAttendance(true);
+      try {
+        const attRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'attendance', `${attendanceDate}_${attendanceSession === 'Sáng' ? 'sang' : 'chieu'}`);
+        const outcome = await runTransaction(db, async tx => {
+          const snap = await tx.get(attRef);
+          if (snap.exists()) {
+            const result = validateExistingAttendanceInTransaction(snap.data(), payload);
+            if (!result.valid) throw new Error(result.error || 'Xung đột sổ điểm danh.');
+            return 'unchanged';
+          }
+          tx.set(attRef, { ...payload, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+          return 'created';
+        });
+        showToast(outcome === 'unchanged' ? 'Sổ điểm danh đã có chi tiết khớp; giữ nguyên bản ghi.' : `Đã lưu sổ điểm danh ngày ${attendanceDate} (${attendanceSession})!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Lỗi khi lưu điểm danh.', 'error');
+      } finally { setIsSavingAttendance(false); }
+      return;
+    }
+
     setIsSavingAttendance(true);
     try {
       let presentCount = 0;
@@ -6063,39 +7168,6 @@ export default function App() {
 
       const absentSummary = absentDetails.length > 0 ? absentDetails.join('; ') : 'Đủ sĩ số, không có vắng/muộn';
 
-      if (sessionKind === 'teacher' && activeRoleId === 'gvcn') {
-        const docId = `${attendanceDate}_${attendanceSession === 'Sáng' ? 'sang' : 'chieu'}`;
-        const attRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'attendance', docId);
-        const existingAtt = await getDoc(attRef);
-        if (existingAtt.exists()) {
-          await updateDoc(attRef, {
-            totalStudents: targetStudents.length,
-            presentCount,
-            excusedCount,
-            unexcusedCount,
-            lateCount,
-            absentSummary,
-            recordedBy: `GVCN ${classConfig.teacherName}`,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(attRef, {
-            ownerUid: user.uid,
-            date: attendanceDate,
-            session: attendanceSession,
-            totalStudents: targetStudents.length,
-            presentCount,
-            excusedCount,
-            unexcusedCount,
-            lateCount,
-            absentSummary,
-            recordedBy: `GVCN ${classConfig.teacherName}`,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        showToast(`Đã lưu sổ điểm danh chính thức ngày ${attendanceDate} (${attendanceSession})!`);
-      } else {
         const targetOwnerUid =
           sessionKind === 'officer' && officerMembership ? officerMembership.teacherUid : user.uid;
         const targetWsId =
@@ -6123,7 +7195,6 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
         showToast('Đã gửi phiếu điểm danh vào Trung tâm kiểm duyệt của GVCN!');
-      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/workspaces/${classWorkspaceId}/attendance`);
     } finally {
@@ -6252,6 +7323,79 @@ export default function App() {
         OperationType.UPDATE,
         `users/${user.uid}/workspaces/${classWorkspaceId}/youth/${activity.id}`
       );
+    }
+  };
+
+  const handleSaveClassMemory = async (
+    payload: Omit<ClassMemoryRecord, 'id' | 'ownerUid' | 'createdByName' | 'createdByRole' | 'createdAtMs'>,
+    editingId?: string
+  ): Promise<boolean> => {
+    if (!user || sessionKind !== 'teacher' || activeRoleId !== 'gvcn' || !classWorkspaceId) {
+      showToast('Chỉ GVCN mới có quyền lưu hoặc chỉnh sửa Góc Kỉ niệm lớp.', 'error');
+      return false;
+    }
+    try {
+      const colRef = collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'class_memories');
+      if (editingId) {
+        await updateDoc(doc(colRef, editingId), {
+          title: payload.title.slice(0, 200),
+          date: payload.date.slice(0, 30),
+          category: payload.category,
+          story: payload.story.slice(0, 3000),
+          highlightTag: (payload.highlightTag || '').slice(0, 100),
+          albumUrl: (payload.albumUrl || '').slice(0, 500),
+          thumbnailDataUrl: (payload.thumbnailDataUrl || '').slice(0, 185000),
+          pinned: Boolean(payload.pinned),
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Đã cập nhật kỷ niệm lớp!');
+      } else {
+        await addDoc(colRef, {
+          ownerUid: user.uid,
+          title: payload.title.slice(0, 200),
+          date: payload.date.slice(0, 30),
+          category: payload.category,
+          story: payload.story.slice(0, 3000),
+          highlightTag: (payload.highlightTag || '').slice(0, 100),
+          albumUrl: (payload.albumUrl || '').slice(0, 500),
+          thumbnailDataUrl: (payload.thumbnailDataUrl || '').slice(0, 185000),
+          pinned: Boolean(payload.pinned),
+          createdByName: (classConfig.teacherName || user.displayName || 'GVCN').slice(0, 150),
+          createdByRole: 'gvcn',
+          createdAtMs: Date.now(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Đã lưu kỷ niệm mới vào Góc Kỉ niệm lớp!');
+      }
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/workspaces/${classWorkspaceId}/class_memories`);
+      showToast('Không lưu được kỷ niệm (hãy kiểm tra đã deploy firestore.rules mới nhất chưa).', 'error');
+      return false;
+    }
+  };
+
+  const handleToggleClassMemoryPin = async (memory: ClassMemoryRecord) => {
+    if (!user || sessionKind !== 'teacher' || activeRoleId !== 'gvcn' || !classWorkspaceId) return;
+    try {
+      await updateDoc(
+        doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'class_memories', memory.id),
+        { pinned: !memory.pinned, updatedAt: serverTimestamp() }
+      );
+      showToast(memory.pinned ? 'Đã bỏ ghim kỷ niệm.' : 'Đã ghim kỷ niệm lên đầu trang!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/workspaces/${classWorkspaceId}/class_memories/${memory.id}`);
+    }
+  };
+
+  const handleDeleteClassMemory = async (memory: ClassMemoryRecord) => {
+    if (!user || sessionKind !== 'teacher' || activeRoleId !== 'gvcn' || !classWorkspaceId) return;
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'class_memories', memory.id));
+      showToast(`Đã xóa kỷ niệm "${memory.title}".`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/workspaces/${classWorkspaceId}/class_memories/${memory.id}`);
     }
   };
 
@@ -6703,6 +7847,80 @@ export default function App() {
       setIsReadingExcel(false);
       e.target.value = '';
     }
+  };
+
+  // GRADE-SUMMARY-01: only explicit final-result updates, atomic per student.
+  const gradeSummaryScope = JSON.stringify([user?.uid,classWorkspaceId,classConfig.schoolYear,sessionKind,activeRoleId,teacherAccessState,isRealOfficer,userRootReady,classConfigLoaded,needsFirstWorkspaceSetup]);
+  const gradeSummaryScopeRef = useRef(gradeSummaryScope);
+  gradeSummaryScopeRef.current = gradeSummaryScope;
+  // GRADE-SUMMARY-02: explicit local link save; reuse the existing scoped link table.
+  const handleRememberFinalLinks = (items: FinalLinkCandidate[]): string => {
+    if (!user || auth.currentUser?.uid !== user.uid || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId || gradeSummaryScopeRef.current !== gradeSummaryScope || isImportingVnedu) throw new Error('Phiên hoặc quyền GVCN không hợp lệ.');
+    const key = `gvcn360_vnedu_id_links_${user.uid}_${classWorkspaceId}`;
+    // Read the same storage key again; never overwrite another tab's changed links.
+    const stored = JSON.parse(window.localStorage.getItem(key) || '{}');
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Bảng liên kết không hợp lệ; kiểm tra lại trong phần nhập chi tiết.');
+    const next: VneduVerifiedLinkStore = {...stored};
+    const codes = new Set<string>(), targets = new Set<string>();
+    for (const item of items) {
+      const code = item.vneduCode.trim().toUpperCase();
+      const matches = students.filter(st => st.id === item.studentId && normalizeNameForCompare(st.fullName) === normalizeNameForCompare(item.studentName));
+      if (!/^[A-Z0-9_-]{1,64}$/.test(code) || matches.length !== 1 || codes.has(code) || targets.has(item.studentId) || Object.keys(next).some(k=>k.trim().toUpperCase()===code)) throw new Error('Mã hoặc hồ sơ đã thay đổi/trùng. Làm mới và đối chiếu lại.');
+      if (students.some(st => st.id !== item.studentId && [st.code,st.moetCode].some(v=>v?.trim().toUpperCase()===code))) throw new Error('Mã xung đột với hồ sơ khác.');
+      codes.add(code);targets.add(item.studentId);
+      next[code] = {vneduCode:code,studentId:item.studentId,studentName:matches[0].fullName,schoolName:classConfig.schoolName,className:classConfig.className,schoolYear:classConfig.schoolYear,verifiedAt:Date.now()};
+    }
+    window.localStorage.setItem(key,JSON.stringify(next));
+    setVneduConfirmedIdLinks(next);
+    return `Đã ghi nhớ ${items.length} mã vnEdu trên trình duyệt này. Chưa cập nhật điểm.`;
+  };
+  const handleSaveFinalResults = async (entries:FinalResultEntry[], semester:VneduSemester):Promise<string> => {
+    if (!user || isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved' || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId || !['Học kỳ I','Học kỳ II','Cả năm'].includes(semester)) throw new Error('Không đủ quyền hoặc chưa xác định lớp/kỳ.');
+    if (isImportingVnedu || !entries.length) throw new Error('Đang có thao tác nhập hoặc chưa có kết quả hợp lệ.');
+    const uid=user.uid, ws=classWorkspaceId, scope=gradeSummaryScope;
+    const groups=new Map<string,FinalResultEntry[]>(); const seen=new Set<string>();
+    for (const e of entries) {
+      const expectedId=getVneduScoreDocId(e.code,normalizeSlug(e.subject,'toan').slice(0,60),semester);
+      if (e.docId!==expectedId || seen.has(e.docId) || !/^[a-zA-Z0-9_-]{1,120}$/.test(e.docId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(e.studentId)) throw new Error('Định danh trùng hoặc không hợp lệ.');
+      seen.add(e.docId); groups.set(e.studentId,[...(groups.get(e.studentId)||[]),e]);
+    }
+    const guard=()=>{if(gradeSummaryScopeRef.current!==scope||auth.currentUser?.uid!==uid)throw new Error('Phiên hoặc lớp đã thay đổi.');};
+    let saved=0, savedStudents=0, failure='';
+    setIsImportingVnedu(true);
+    try {
+      for(const [studentId, group] of groups) {
+        guard();
+        await runTransaction(db,async tx=>{
+          guard();
+          const studentRef=doc(db,'users',uid,'workspaces',ws,'students',studentId);
+          const studentSnap=await tx.get(studentRef);
+          const st=studentSnap.data() as StudentRecord|undefined;
+          if(!studentSnap.exists()||!st||group.some(e=>e.code!==st.code||normalizeNameForCompare(e.fullName)!==normalizeNameForCompare(st.fullName)))throw new Error('Hồ sơ học sinh vừa thay đổi; tải lại để đối chiếu.');
+          const refs=group.map(e=>doc(db,'users',uid,'workspaces',ws,'scores',e.docId));
+          const snaps=await Promise.all(refs.map(ref=>tx.get(ref)));
+          const patches=group.map((e,i)=>{
+            const existing=snaps[i].exists()?snaps[i].data():undefined;
+            const label=getVneduSubjectLabel(e.subject,semester);
+            if(existing&&(existing.ownerUid!==uid||existing.code!==st.code||existing.subject!==label))throw new Error('Bản ghi không đúng lớp/học sinh/môn/kỳ.');
+            const old=existing as SubjectScoreRecord|undefined;
+            if(finalScoreFingerprint(old)!==e.expected)throw new Error('Kết quả đã thay đổi trên máy chủ. Xem lại bảng trước khi lưu.');
+            return {label,patch:finalResultPatch(e.value,old)};
+          });
+          guard();
+          patches.forEach(({label,patch},i)=>{
+            const common={...patch,updatedBy:classConfig.teacherName,updatedAt:serverTimestamp()};
+            if(snaps[i].exists())tx.update(refs[i],common);
+            else tx.set(refs[i],{...common,ownerUid:uid,code:st.code,fullName:st.fullName,team:Number(st.team),subject:label,tx1:null,tx2:null,gk:null,ck:null,createdAt:serverTimestamp()});
+          });
+          // Keep a record of each successful student in the same transaction, even if a later student fails.
+          tx.set(doc(collection(db,'users',uid,'workspaces',ws,'vnedu_imports')),{ownerUid:uid,subject:`Tổng kết ${semester} (${group.length} môn)`,studentCount:1,importedBy:`GVCN ${classConfig.teacherName}`,importedAtMs:Date.now(),createdAt:serverTimestamp()});
+        });
+        saved+=group.length;savedStudents++;
+      }
+    } catch(e) {failure=e instanceof Error?e.message:'Không thể lưu.';}
+    finally {setIsImportingVnedu(false);}
+    if(failure)throw new Error(`Đã xác nhận lưu ${saved}/${entries.length} ô (${savedStudents} học sinh). Đã dừng khi gặp lỗi: ${failure} Hãy làm mới dữ liệu và đối chiếu phần còn lại trước khi thử tiếp.`);
+    return `Đã lưu ${saved} kết quả của ${savedStudents} học sinh cho ${semester}. Không thay đổi các đầu điểm chi tiết.`;
   };
 
   const handleConfirmVneduImport = async () => {
@@ -7473,7 +8691,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
   // Thống kê tổng hợp đồng bộ 100% với sĩ số lớp hiện tại, phân tổ, đa học kỳ vnEdu & ngưỡng cảnh báo sớm
   const stats = useMemo(() => {
     const totalStudents = students.length;
-    const pendingTickets = tickets.filter((t) => t.status === 'pending');
+    const pendingTickets = tickets.filter((t) => t.status === 'pending' && !(t.type==='kiem_tra_ve_sinh'&&t.hygieneData?.kind===HYGIENE_INFORMATION_KIND));
     const approvedTickets = tickets.filter((t) => t.status === 'approved');
     const approvedFundTickets = approvedTickets.filter((t) => t.type === 'thu_chi');
     const totalIncome = approvedFundTickets
@@ -7810,54 +9028,77 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     count?: number;
     badge?: number;
   }[] = [
-    // Không gian làm việc riêng cho Lớp trưởng (đúng 5 menu khi chỉ giữ vai trò Lớp trưởng)
-    { id: 'monitor_overview', label: 'Tổng quan lớp trưởng', icon: LayoutDashboard, group: 'Không gian Lớp trưởng' },
-    { id: 'monitor_attendance', label: 'Theo dõi chuyên cần', icon: ClipboardCheck, group: 'Không gian Lớp trưởng' },
-    { id: 'monitor_report', label: 'Báo cáo tình hình lớp', icon: FileText, group: 'Không gian Lớp trưởng' },
-    { id: 'monitor_tickets', label: 'Phiếu đã gửi', icon: Send, group: 'Không gian Lớp trưởng' },
-    { id: 'monitor_account', label: 'Tài khoản', icon: UserCircle, group: 'Không gian Lớp trưởng' },
+    // Không gian làm việc riêng cho Lớp trưởng (đủ 9 menu nghiệp vụ)
+    { id: 'monitor_overview', label: '1. Tổng quan Lớp trưởng', icon: LayoutDashboard, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_attendance', label: '2. Điểm danh hằng ngày', icon: ClipboardCheck, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_teams', label: '3. Báo cáo 4 Tổ trưởng', icon: Users, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_emulation', label: '4. Thi đua linh hoạt 360', icon: Trophy, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_verify', label: '5. Xác minh thông tin', icon: ListChecks, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_report', label: '6. Báo cáo tình hình lớp', icon: FileText, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_tickets', label: '7. Phiếu đã gửi', icon: Send, group: 'Không gian Lớp trưởng' },
+    { id: 'monitor_account', label: '9. Tài khoản', icon: UserCircle, group: 'Không gian Lớp trưởng' },
+    // Không gian làm việc riêng cho Phó lao động (6 mục dashboard + báo cáo)
+    { id: 'labor_dashboard', label: 'Tổng quan Phó lao động', icon: LayoutDashboard, group: 'Không gian Phó lao động' },
+    { id: 'labor_schedule', label: 'Lịch trực nhật', icon: Calendar, group: 'Không gian Phó lao động' },
+    { id: 'labor_hygiene', label: 'Sự việc vệ sinh', icon: ClipboardCheck, group: 'Không gian Phó lao động' },
+    { id: 'labor_assets', label: 'Quản lý tài sản', icon: Award, group: 'Không gian Phó lao động' },
+    { id: 'labor_collective', label: 'Lao động tập thể', icon: Users, group: 'Không gian Phó lao động' },
+    { id: 'labor_report', label: 'Tổng hợp tuần', icon: FileText, group: 'Không gian Phó lao động' },
+    { id: 'labor_history', label: 'Lịch sử báo cáo', icon: History, group: 'Không gian Phó lao động' },
     { id: 'dashboard', label: 'Dashboard điều hành', icon: LayoutDashboard, group: 'Quán xuyến lớp học' },
     { id: 'students', label: 'Hồ sơ học sinh', icon: Users, count: stats.totalStudents, group: 'Quán xuyến lớp học' },
     { id: 'attendance', label: 'Điểm danh hằng ngày', icon: ClipboardCheck, group: 'Quán xuyến lớp học' },
-    { id: 'emulation_standards', label: '1. Tiêu chuẩn thi đua', icon: ListChecks, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'tickets', label: '2. Báo cáo và đề xuất', icon: FilePlus2, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'emulation_standards', label: 'Tiêu chuẩn thi đua A/B/C', icon: ListChecks, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'tickets', label: 'Báo cáo và đề xuất', icon: FilePlus2, group: 'Thi đua & Kiểm duyệt' },
     {
       id: 'moderation',
-      label: '3. Trung tâm kiểm duyệt',
+      label: 'Trung tâm kiểm duyệt',
       icon: CheckCircle2,
-      badge:
-        stats.pendingCount +
-        flexibleRecords.filter(
-          (r) => r.status === 'pending' || r.status === 'needs_confirmation' || r.status === 'needs_revision'
-        ).length,
+      badge: isFlexOnly
+        ? pendingFlexibleCount
+        : isAbcOnly
+        ? pendingTicketsCount
+        : pendingTicketsCount + pendingFlexibleCount,
       group: 'Thi đua & Kiểm duyệt',
     },
-    { id: 'discipline', label: '4. Thi đua cá nhân A/B/C', icon: Award, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'team_emulation', label: '5. Thi đua 4 tổ', icon: Trophy, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'semester_emulation', label: '6. Tổng hợp học kỳ', icon: Scale, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'emulation_history', label: '7. Lịch sử điều chỉnh', icon: History, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'flexible_config', label: 'Cấu hình Thi đua 360', icon: Settings, group: 'Thi đua Linh hoạt 360' },
-    { id: 'flexible_entry', label: 'Ghi nhận Thi đua Tổ', icon: ClipboardCheck, group: 'Thi đua Linh hoạt 360' },
-    { id: 'flexible_standings', label: 'Bảng xếp hạng 4 Tổ (360)', icon: Trophy, group: 'Thi đua Linh hoạt 360' },
-    { id: 'flexible_student_profile', label: 'Hồ sơ Rèn luyện 360', icon: UserCircle, group: 'Thi đua Linh hoạt 360' },
-    { id: 'fund', label: 'Sổ quỹ lớp', icon: DollarSign, group: 'Thi đua & Kiểm duyệt' },
-    { id: 'plans', label: 'Kế hoạch & Chi đoàn', icon: Calendar, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'discipline', label: 'Thi đua cá nhân A/B/C', icon: Award, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'team_emulation', label: 'Thi đua 4 tổ A/B/C', icon: Trophy, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'semester_emulation', label: 'Tổng hợp học kỳ A/B/C', icon: Scale, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'emulation_history', label: 'Lịch sử điều chỉnh A/B/C', icon: History, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'flexible_entry', label: 'Ghi nhận Thi đua Tổ', icon: ClipboardCheck, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'flexible_standings', label: 'Bảng xếp hạng 4 Tổ (360)', icon: Trophy, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'flexible_student_profile', label: 'Hồ sơ Rèn luyện 360', icon: UserCircle, group: 'Thi đua & Kiểm duyệt' },
+    { id: 'fund', label: 'Sổ quỹ lớp', icon: DollarSign, group: 'Hoạt động & Kỉ niệm lớp' },
+    { id: 'plans', label: 'Kế hoạch & Chi đoàn', icon: Calendar, group: 'Hoạt động & Kỉ niệm lớp' },
+    { id: 'class_memories', label: 'Góc Kỉ niệm lớp', icon: Camera, count: classMemories.length, group: 'Hoạt động & Kỉ niệm lớp' },
     { id: 'my_subject', label: `Môn tôi dạy (${classConfig.subject})`, icon: BookOpen, group: 'Công cụ giáo viên' },
     { id: 'lucky_wheel', label: 'Vòng quay may mắn – Gọi tên học sinh', icon: Aperture, group: 'Công cụ giáo viên' },
-    { id: 'vnedu_import', label: 'Nhập điểm Excel vnEdu', icon: FileSpreadsheet, group: 'Công cụ giáo viên' },
+    { id: 'vnedu_import', label: 'Tổng hợp điểm học tập', icon: FileSpreadsheet, group: 'Công cụ giáo viên' },
     { id: 'grade12', label: 'Theo dõi học tập lớp 12', icon: GraduationCap, group: 'Công cụ giáo viên' },
     { id: 'ai_analysis', label: 'Phân tích học tập AI', icon: Bot, group: 'Công cụ giáo viên' },
     { id: 'parent_comm', label: 'Trợ lý Nhận xét Sư phạm AI', icon: MessageSquareHeart, group: 'Công cụ giáo viên' },
     { id: 'reports', label: 'Báo cáo & Xuất dữ liệu', icon: FileBarChart2, group: 'Công cụ giáo viên' },
+    { id: 'flexible_config', label: 'Phương thức & quy chế thi đua', icon: Settings, group: 'Hệ thống' },
     { id: 'roles', label: 'Phân quyền 9 vị trí', icon: ShieldCheck, group: 'Hệ thống' },
     { id: 'gemini_key', label: 'Kết nối Gemini AI cá nhân', icon: KeyRound, group: 'Hệ thống' },
     { id: 'config', label: 'Cấu hình Lớp & Năm học', icon: Settings, group: 'Hệ thống' },
+    { id: 'usage_guide', label: 'Hướng dẫn sử dụng', icon: BookOpen, group: 'Trợ giúp' },
   ];
 
-  const visibleNavItems = officerAllowedTabs
-    ? navItems.filter((item) => officerAllowedTabs.has(item.id))
-    : navItems.filter((item) => !item.id.startsWith('monitor_'));
+  const roleNavItems = officerAllowedTabs
+    ? navItems.filter((item) => {
+        if (item.id.startsWith('monitor_') && !isMonitorActive) return false;
+        if (item.id.startsWith('labor_') && !isLaborDeputyActive) return false;
+        return officerAllowedTabs.has(item.id);
+      })
+    : navItems.filter((item) => {
+        if (item.id.startsWith('monitor_') || item.id.startsWith('labor_')) return false;
+        if (item.id === 'parent_comm' && !(sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn')) return false;
+        if (item.id === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
+        return true;
+      });
 
+  const visibleNavItems = roleNavItems.filter(item => modeAllowsTab(item.id));
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col md:flex-row font-sans">
       {/* Toast thông báo nổi */}
@@ -7888,7 +9129,11 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             <div>
               <h1 className="font-bold text-base tracking-tight text-white">GVCN 360 AI PRO</h1>
               <p className="text-xs text-teal-300 font-medium">
-                {isRealMonitor ? 'Không gian Lớp trưởng' : 'Phiên bản Hoàn thiện • 4.2'}
+                {isMonitorActive
+                  ? 'Không gian Lớp trưởng'
+                  : isLaborDeputyActive
+                  ? 'Không gian Phó lao động'
+                  : 'Phiên bản Hoàn thiện • 4.2'}
               </p>
             </div>
           </div>
@@ -7901,7 +9146,11 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             <div className="font-bold text-sm text-white flex items-center justify-between">
               <span>Lớp {classConfig.className}</span>
               <span className="text-xs font-normal px-2 py-0.5 rounded bg-white/15 text-white border border-white/15">
-                {isRealMonitor ? 'Lớp trưởng' : `Môn ${classConfig.subject}`}
+                {isMonitorActive
+                  ? 'Lớp trưởng'
+                  : isLaborDeputyActive
+                  ? 'Phó lao động'
+                  : `Môn ${classConfig.subject}`}
               </span>
             </div>
             <div className="text-slate-200 pt-0.5">
@@ -8091,6 +9340,109 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
       {/* Khu vực nội dung chính */}
       <main className="flex-1 flex flex-col min-w-0">
+        {/* Banner lời chào cá nhân hóa & tuần hiện hành theo lịch thực tế */}
+        <div className="bg-gradient-to-r from-[#102744] via-[#143d63] to-[#0C9BA6] text-white px-4 md:px-8 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-xs text-teal-200/90 font-medium flex items-center gap-2">
+              <span>{todayVietnamStr}</span>
+              <span>•</span>
+              <span className="font-bold text-white">Tuần học hiện hành: Tuần {currentSchoolWeekNum}</span>
+            </div>
+            <div className="text-sm sm:text-base font-extrabold flex items-center gap-2 flex-wrap">
+              <span>{timeGreeting},</span>
+              <button
+                type="button"
+                onClick={toggleTeacherHonorific}
+                className="px-2 py-0.5 rounded bg-white/25 hover:bg-white/35 text-white text-xs font-bold transition-all shadow-xs"
+                title="Bấm để đổi xưng hô Cô / Thầy"
+              >
+                {teacherHonorific}
+              </button>
+              <span className="text-teal-100">{shortTeacherName}!</span>
+              <span className="text-xs font-normal text-teal-200/85">({classConfig.schoolName} • Lớp {classConfig.className})</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSelectedEmulationWeek(`Tuần ${currentSchoolWeekNum}`)}
+              className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
+            >
+              <Calendar className="w-3.5 h-3.5 text-teal-300" />
+              <span>Đến Tuần {currentSchoolWeekNum} (Hiện hành)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowWeekCalibrateModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-white text-[#102744] hover:bg-teal-50 text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition-all"
+            >
+              <Settings className="w-3.5 h-3.5 text-[#0C9BA6]" />
+              <span>Đặt làm tuần hiện hành</span>
+            </button>
+          </div>
+        </div>
+
+        {showWeekCalibrateModal && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 className="font-extrabold text-base text-[#102744] flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-[#0C9BA6]" />
+                  <span>Hiệu chỉnh mốc Tuần học hiện hành</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowWeekCalibrateModal(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Nếu lịch thực tế của trường chênh lệch với tuần tính toán tự động, bạn có thể chọn tuần tương ứng với ngày hôm nay để hệ thống tự căn chỉnh mốc Tuần 1.
+              </p>
+              <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                <span>Hôm nay tương ứng với Tuần số:</span>
+                <select
+                  value={targetCalibrateWeek}
+                  onChange={(e) => setTargetCalibrateWeek(Number(e.target.value) || 1)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                >
+                  {Array.from({ length: 35 }, (_, i) => i + 1).map((w) => (
+                    <option key={w} value={w}>
+                      Tuần {w}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowWeekCalibrateModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (classWorkspaceId) {
+                      calibrateCurrentSchoolWeek(classWorkspaceId, targetCalibrateWeek, classConfig.schoolYear);
+                      setSelectedEmulationWeek(`Tuần ${targetCalibrateWeek}`);
+                      showToast(`Đã hiệu chỉnh ngày hôm hôm nay thành Tuần ${targetCalibrateWeek} thành công!`);
+                    }
+                    setShowWeekCalibrateModal(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold shadow-sm"
+                >
+                  Xác nhận hiệu chỉnh
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+
         {/* Thanh trạng thái vai trò phiên làm việc */}
         <div className="bg-white border-b border-slate-200 px-4 md:px-8 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 md:static z-20">
           <div className="flex items-center gap-2 flex-wrap">
@@ -8168,7 +9520,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
                 </span>
               </button>
               <label htmlFor="role-select" className="text-xs text-slate-500 hidden sm:inline">
-                Xem trước giao diện vị trí (GVCN):
+                Chế độ làm việc GVCN:
               </label>
               <select
                 id="role-select"
@@ -8176,72 +9528,250 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
                 onChange={(e) => handleSelectRole(e.target.value)}
                 className="text-xs sm:text-sm font-medium bg-slate-100 border border-slate-300 rounded-xl px-3 py-1.5 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-teal-600"
               >
-                {ROLES.map((role) => (
-                  <option key={role.id} value={role.id}>
-                    {role.title} {role.id === 'gvcn' ? `(${classConfig.teacherName})` : ''}
-                  </option>
-                ))}
+                <optgroup label="Quản trị & Kiểm thử chính">
+                  <option value="gvcn">Quản trị chính thức GVCN ({classConfig.teacherName})</option>
+                  <option value="test_mode">Kiểm thử 360 (Môi trường độc lập)</option>
+                </optgroup>
+                <optgroup label="Thao tác thay Cán bộ lớp (Tổ trưởng 1-4)">
+                  <option value="to_truong_1">GVCN thao tác thay: Tổ trưởng Tổ 1</option>
+                  <option value="to_truong_2">GVCN thao tác thay: Tổ trưởng Tổ 2</option>
+                  <option value="to_truong_3">GVCN thao tác thay: Tổ trưởng Tổ 3</option>
+                  <option value="to_truong_4">GVCN thao tác thay: Tổ trưởng Tổ 4</option>
+                </optgroup>
+                <optgroup label="Xem trước các vị trí khác">
+                  {ROLES.filter(r => !['gvcn', 'to_truong_1', 'to_truong_2', 'to_truong_3', 'to_truong_4', 'test_mode'].includes(r.id)).map((role) => (
+                    <option key={role.id} value={role.id}>{role.title}</option>
+                  ))}
+                </optgroup>
               </select>
+              {activeRoleId !== 'gvcn' && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectRole('gvcn')}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-all flex items-center gap-1"
+                >
+                  <span>Quay về GVCN</span>
+                </button>
+              )}
             </div>
           )}
         </div>
 
         {/* Nội dung phân hệ — bọc ErrorBoundary nội tuyến để lỗi 1 phân hệ không gây trắng trang */}
         <div className="p-4 md:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {(mayOpenHistoryMenu || emulationMenuMode !== 'unknown') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
+              <span className="font-semibold text-[#006B55]">Phương thức giao diện: {emulationMenuMode === 'flexible_points' ? 'Thi đua linh hoạt 360' : emulationMenuMode === 'abc' ? 'A/B/C' : 'Chưa xác minh quy chế'}</span>
+              {mayOpenHistoryMenu && <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => setActiveTab('flexible_config')} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#102744]">Cấu hình phương thức</button>
+                {emulationMenuMode !== 'unknown' && <button type="button" onClick={() => setHistoryMenuScope(historyMenuOpen ? '' : emulationMenuScope)} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#006B55]">{historyMenuOpen ? 'Về menu theo phương thức' : 'Hiện cả hai phương thức để đối chiếu'}</button>}
+              </div>}
+              {historyMenuOpen && <p className="w-full text-amber-800">Đang mở các phân hệ lịch sử với quyền GVCN hiện có; đây không phải chế độ chỉ đọc và không đổi quy chế. Không chốt lại tuần cũ nếu chưa đối chiếu.</p>}
+            </div>
+          )}
           <ErrorBoundary variant="inline" resetKey={activeTab} sectionName={`Phân hệ "${activeTab}"`}>
+          {modeAllowsTab(activeTab) ? <>
+          {activeTab === 'usage_guide' && visibleNavItems.some(item => item.id === 'usage_guide') && (
+            <UsageGuideTab
+              roles={sessionKind === 'officer' ? (officerMembership?.active ? officerMembership.roles : []) : [activeRoleId]}
+              mode={emulationMenuMode}
+              teacher={mayOpenHistoryMenu}
+              preview={sessionKind === 'teacher' && activeRoleId !== 'gvcn'}
+              availableTabs={visibleNavItems.filter(item => item.id !== 'usage_guide')}
+              onNavigate={tab => { if (visibleNavItems.some(item => item.id === tab && item.id !== 'usage_guide')) setActiveTab(tab); }}
+            />
+          )}
           {/* Không gian làm việc chuyên biệt dành riêng cho Lớp trưởng */}
-          {isRealMonitor && officerMembership && activeTab === 'monitor_overview' && (
-            <MonitorOverviewTab
+          {(() => {
+            const monitorPreview = !isRealMonitor;
+            const assigned = roleAssignments.find(r=>r.roleId==='lop_truong' && r.status!=='revoked');
+            const monitorAccount = officerAccounts.find(r=>r.active && r.roles?.includes('lop_truong') && (!assigned || r.studentId===assigned.studentId || r.studentCode===assigned.studentCode));
+            const activeMonitorMembership = isRealMonitor && officerMembership ? officerMembership : ({ roles:['lop_truong'], studentName: assigned?.studentName || monitorAccount?.studentName || 'Chưa xác định Lớp trưởng', nickname: monitorAccount?.nickname || '', studentCode: assigned?.studentCode || monitorAccount?.studentCode || '', allowDirectClassAttendance: Boolean(monitorAccount?.allowDirectClassAttendance) } as OfficerMembershipRecord);
+            const monitorOwnUid = monitorPreview ? (monitorAccount?.officerUid || '') : (user?.uid || '');
+            
+            return (
+              <>
+                {isMonitorActive && monitorPreview && <div className="p-3 rounded-xl bg-amber-50 text-amber-900 text-xs">GVCN xem trước Lớp trưởng – không gửi hoặc sửa phiếu thật.</div>}
+                {isMonitorActive && activeTab === 'monitor_overview' && (
+                  <MonitorOverviewTab
+                    classConfig={classConfig}
+                    membership={activeMonitorMembership}
+                    currentUserUid={monitorOwnUid}
+                    students={students}
+                    tickets={tickets}
+                    attendanceRecords={attendanceRecords}
+                    showFlexibleShortcut={modeAllowsTab('monitor_emulation')}
+                    onNavigate={setActiveTab}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_attendance' && (
+                  <MonitorAttendanceTab
+                    classConfig={classConfig}
+                    allowDirectClassAttendance={Boolean(activeMonitorMembership.allowDirectClassAttendance)}
+                    previewMode={monitorPreview}
+                    students={students}
+                    tickets={tickets}
+                    attendanceRecords={attendanceRecords}
+                    onSubmitAttendanceSummary={handleSubmitMonitorAttendanceSummary}
+                    onSaveDraft={monitorPreview ? async () => { showToast('Xem trước: mô phỏng lưu nháp.'); return true; } : handleSaveMonitorAttendanceDraft}
+                    onRestoreDraft={monitorPreview ? async () => { showToast('Xem trước: không có dữ liệu máy chủ.'); return null; } : handleRestoreMonitorAttendanceDraft}
+                    onDeleteDraft={monitorPreview ? async () => { showToast('Xem trước: không xóa máy chủ.'); return true; } : handleDeleteMonitorAttendanceDraft}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_teams' && (
+                  <MonitorTeamReportsTab
+                    tickets={tickets}
+                    classConfig={classConfig}
+                    students={students}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_verify' && (
+                  <MonitorVerifyTab
+                    tickets={tickets}
+                    students={students}
+                    classConfig={classConfig}
+                    onProposeVerification={monitorPreview ? async () => { showToast('Xem trước: mô phỏng gửi đề xuất.'); } : handleProposeVerification}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_emulation' && (
+                  <><TeamWeeklyPacketPanel ownerUid={isRealOfficer && officerMembership ? officerMembership.teacherUid : user.uid} workspaceId={isRealOfficer && officerMembership ? officerMembership.workspaceId : classWorkspaceId} academicYearId={classConfig.schoolYear} role="monitor" records={flexibleRecords} weekNumber={parseWeekNumber(selectedEmulationWeek || 1)} preview={!isRealOfficer && activeRoleId === 'test_mode'} actingByTeacher={!isRealOfficer && activeRoleId !== 'gvcn' && activeRoleId !== 'test_mode'} onToast={showToast}/>
+                  <MonitorFlexibleEmulationTab
+                    flexibleRecords={flexibleRecords}
+                    flexibleConfig={flexibleConfig}
+                    students={students}
+                    classConfig={classConfig}
+                  /></>
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_report' && (
+                  <MonitorClassReportTab
+                    classConfig={classConfig}
+                    previewMode={monitorPreview}
+                    onSubmitClassReport={handleSubmitMonitorClassReport}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_tickets' && (
+                  <MonitorSentTicketsTab
+                    currentUserUid={monitorOwnUid}
+                    tickets={tickets}
+                    onResubmitRevisedTicket={monitorPreview ? async()=>{throw new Error('Chế độ xem trước không sửa phiếu thật.');} : handleResubmitRevisedTicket}
+                  />
+                )}
+
+                {isMonitorActive && activeTab === 'monitor_account' && (
+                  <MonitorAccountTab
+                    classConfig={classConfig}
+                    membership={activeMonitorMembership}
+                    onOpenChangePassword={() => monitorPreview ? showToast('Xem trước không đổi mật khẩu tài khoản học sinh.','error') : setShowOfficerChangePasswordModal(true)}
+                    onSignOut={() => void handleSignOut()}
+                  />
+                )}
+              </>
+            );
+          })()}
+
+          {/* Không gian làm việc chuyên biệt dành riêng cho Phó lao động */}
+          {isLaborDeputyActive && activeTab === 'labor_dashboard' && (
+            <LaborDashboardTab
               classConfig={classConfig}
-              membership={officerMembership}
-              currentUserUid={user.uid}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
               students={students}
               tickets={tickets}
-              attendanceRecords={attendanceRecords}
+              emulationStandards={emulationStandards}
               onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
             />
           )}
 
-          {isRealMonitor && officerMembership && activeTab === 'monitor_attendance' && (
-            <MonitorAttendanceTab
+          {isLaborDeputyActive && activeTab === 'labor_schedule' && (
+            <LaborScheduleTab
               classConfig={classConfig}
-              allowDirectClassAttendance={Boolean(officerMembership.allowDirectClassAttendance)}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
               students={students}
               tickets={tickets}
-              attendanceRecords={attendanceRecords}
-              attendanceDate={attendanceDate}
-              setAttendanceDate={setAttendanceDate}
-              attendanceSession={attendanceSession}
-              setAttendanceSession={setAttendanceSession}
-              dailyAttendanceDraft={dailyAttendanceDraft}
-              setDailyAttendanceDraft={setDailyAttendanceDraft}
-              isSavingAttendance={isSavingAttendance}
-              onSaveDirectClassAttendanceTicket={handleSaveAttendance}
-              onSubmitAttendanceSummary={handleSubmitMonitorAttendanceSummary}
+              emulationStandards={emulationStandards}
+              scheduleDrafts={laborScheduleDrafts}
+              onSaveScheduleDraft={handleSaveScheduleDraft}
+              onDeleteScheduleDraft={handleDeleteScheduleDraft}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+              onSubmitTicket={handleCreateLaborScheduleTicket}
             />
           )}
 
-          {isRealMonitor && officerMembership && activeTab === 'monitor_report' && (
-            <MonitorClassReportTab
+          {isLaborDeputyActive && activeTab === 'labor_hygiene' && (
+            <LaborHygieneTab
               classConfig={classConfig}
-              onSubmitClassReport={handleSubmitMonitorClassReport}
-            />
-          )}
-
-          {isRealMonitor && officerMembership && activeTab === 'monitor_tickets' && (
-            <MonitorSentTicketsTab
-              currentUserUid={user.uid}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
+              students={students}
               tickets={tickets}
-              onResubmitRevisedTicket={handleResubmitRevisedTicket}
+              emulationStandards={emulationStandards}
+              scheduleDrafts={laborScheduleDrafts}
+              hygieneDrafts={laborHygieneDrafts}
+              onSaveHygieneDraft={handleSaveHygieneDraft}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+              onSubmitTicket={handleCreateHygieneTicket}
             />
           )}
 
-          {isRealMonitor && officerMembership && activeTab === 'monitor_account' && (
-            <MonitorAccountTab
+          {isLaborDeputyActive && activeTab === 'labor_assets' && (
+            <LaborAssetsTab
               classConfig={classConfig}
-              membership={officerMembership}
-              onOpenChangePassword={() => setShowOfficerChangePasswordModal(true)}
-              onSignOut={() => void handleSignOut()}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
+              students={students}
+              tickets={tickets}
+              emulationStandards={emulationStandards}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+            />
+          )}
+
+          {isLaborDeputyActive && activeTab === 'labor_collective' && (
+            <LaborCollectiveTab
+              classConfig={classConfig}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
+              students={students}
+              tickets={tickets}
+              emulationStandards={emulationStandards}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+            />
+          )}
+
+          {isLaborDeputyActive && activeTab === 'labor_report' && (
+            <LaborReportTab
+              classConfig={classConfig}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
+              students={students}
+              tickets={tickets}
+              emulationStandards={emulationStandards}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+            />
+          )}
+
+          {isLaborDeputyActive && activeTab === 'labor_history' && (
+            <LaborHistoryTab
+              classConfig={classConfig}
+              membership={(sessionKind === 'officer' && officerMembership?.active) ? officerMembership : ({ active: true, role: 'lop_pho_lao_dong', roles: ['lop_pho_lao_dong'], studentName: 'Phó lao động', teacherUid: user?.uid || '', workspaceId: classConfig.className || 'default', assignedTeam: 0 } as any)}
+              currentUserUid={user?.uid || ''}
+              students={students}
+              tickets={tickets}
+              emulationStandards={emulationStandards}
+              onNavigate={setActiveTab}
+              addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
             />
           )}
 
@@ -8256,6 +9786,8 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               earlyWarningMeritThreshold={earlyWarningMeritThreshold}
               setEarlyWarningMeritThreshold={setEarlyWarningMeritThreshold}
               weeklySnapshotsCount={weeklySnapshots.length}
+              emulationMenuMode={emulationMenuMode}
+              flexibleLatestWeek={flexibleWeekSnapshots.filter(w => w.ownerUid === user?.uid && w.workspaceId === classWorkspaceId && w.status === 'locked' && Number.isInteger(w.weekNumber) && w.weekNumber >= 1 && w.weekNumber <= 35).sort((a,b)=>b.weekNumber-a.weekNumber)[0]}
               auditLogs={auditLogs}
               onNavigate={setActiveTab}
               onNavigateUnassignedStudents={() => {
@@ -8267,6 +9799,10 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
           {(!officerAllowedTabs || officerAllowedTabs.has('students')) && activeTab === 'students' && (
             <StudentsTab
+              ownerUid={user?.uid || ''}
+              classWorkspaceId={classWorkspaceId}
+              academicYearId={classConfig.schoolYear || ''}
+              isTeacherApproved={sessionKind === 'teacher' && teacherAccessState === 'approved'}
               activeRoleId={activeRoleId}
               isRealOfficer={isRealOfficer}
               classConfig={classConfig}
@@ -8349,6 +9885,15 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onOpenDeleteAllModal={() => setShowDeleteAllModal(true)}
               onQuickUpdateStudentRoles={handleQuickUpdateStudentRoles}
               onNavigateToRoles={() => setActiveTab('roles')}
+              onOpenStudentComment={sessionKind === 'teacher' && teacherAccessState === 'approved' && !isRealOfficer && activeRoleId === 'gvcn' && userRootReady && classConfigLoaded && !needsFirstWorkspaceSetup && Boolean(classWorkspaceId) ? (studentId) => {
+                if (!studentId || students.filter((st) => st.id === studentId).length !== 1) {
+                  showToast('Cần đối chiếu định danh học sinh trước khi nhận xét.', 'error');
+                  return;
+                }
+                setSelectedCommStudentId(studentId);
+                setCommStudentScope(JSON.stringify([user.uid, classWorkspaceId, classConfig.schoolYear]));
+                setActiveTab('parent_comm');
+              } : undefined}
             />
           )}
 
@@ -8395,47 +9940,162 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onSubmitTicket={handleCreateTicket}
               onOpenAttendanceTab={() => setActiveTab('attendance')}
               tickets={tickets}
+              isFlexibleOnly={emulationMenuMode === 'flexible_points' && !historyMenuOpen}
+              onNavigateToFlexible={() => setActiveTab('flexible_entry')}
             />
           )}
 
-          {!isRealOfficer && activeTab === 'moderation' && (
-            <div className="space-y-8">
-              <ModerationTab
-                activeRoleId={activeRoleId}
-                currentRole={currentRole}
-                classConfig={classConfig}
-                tickets={tickets}
-                filteredModerationTickets={filteredModerationTickets}
-                eligibleFilteredTickets={eligibleFilteredTickets}
-                pendingCount={stats.pendingCount}
-                modFilterStatus={modFilterStatus}
-                setModFilterStatus={setModFilterStatus}
-                modFilterType={modFilterType}
-                setModFilterType={setModFilterType}
-                selectedTicketIds={selectedTicketIds}
-                setSelectedTicketIds={setSelectedTicketIds}
-                batchApprovalReport={batchApprovalReport}
-                setBatchApprovalReport={setBatchApprovalReport}
-                processingTicketId={processingTicketId}
-                auditLogs={auditLogs}
-                evaluateTicketBatchEligibility={evaluateTicketBatchEligibility}
-                onOpenBatchConfirmModal={handleOpenBatchConfirmModal}
-                onModerateTicket={handleModerateTicket}
-              />
-              <FlexibleModerationPanel
-                records={flexibleRecords}
-                config={flexibleConfig}
-                auditLogs={flexibleAuditLogs}
-                isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
-                onApproveRecord={handleApproveFlexibleRecord}
-                onBulkApproveCommon={handleBulkApproveCommonFlexible}
-                onUpdateRecordDecision={handleDecideFlexibleRecord}
-                onConvertAbsence={handleConvertFlexibleAbsence}
-                onReclassifyRecord={handleReclassifyFlexibleRecord}
-                onToast={showToast}
-              />
-            </div>
-          )}
+          {!isRealOfficer && activeTab === 'moderation' && (() => {
+            return (
+              <div className="space-y-6">
+                {/* Header Trung tâm kiểm duyệt thu gọn */}
+                <div className="rounded-2xl bg-white border border-slate-200 p-3.5 shadow-xs space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold text-[#102744] flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 text-[#0C9BA6]" />
+                      <span>Trung tâm kiểm duyệt</span>
+                    </h2>
+                  </div>
+
+                  {/* Sub-tabs ngay đầu trang */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setModerationSubTab('tickets')}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                        moderationSubTab === 'tickets'
+                          ? 'bg-[#102744] text-white shadow-xs'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span>1. Phiếu đề xuất</span>
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${moderationSubTab === 'tickets' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'}`}>
+                        {pendingTicketsCount}
+                      </span>
+                    </button>
+                    {!isAbcOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setModerationSubTab('flexible')}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                          moderationSubTab === 'flexible'
+                            ? 'bg-[#0C9BA6] text-white shadow-xs'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <span>2. Thi đua 360</span>
+                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${moderationSubTab === 'flexible' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'}`}>
+                          {pendingFlexibleCount}
+                        </span>
+                      </button>
+                    )}
+                    {activeRoleId === 'gvcn' && (
+                      <button
+                        type="button"
+                        onClick={() => setModerationSubTab('information')}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                          moderationSubTab === 'information' ? 'bg-teal-700 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        3. Thông tin cần nắm bắt
+                      </button>
+                    )}
+                    {activeRoleId === 'gvcn' && (
+                      <button
+                        type="button"
+                        onClick={() => setModerationSubTab('cross_source')}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                          moderationSubTab === 'cross_source'
+                            ? 'bg-teal-700 text-white shadow-xs'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <span>4. Đối chiếu liên nguồn</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Nội dung Sub-tab tương ứng */}
+                {moderationSubTab === 'information' ? (
+                  <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                    <h3 className="font-bold text-[#102744]">Thông tin quản lý lớp</h3>
+                    <p className="text-sm text-slate-600">Đọc để nắm bắt, phản hồi cho tổ trưởng khi cần. Không tính điểm trực tiếp. Dữ liệu điểm danh và Chi đoàn vẫn giữ quy trình nghiệp vụ riêng nếu cần xác nhận sổ hoặc kế hoạch.</p>
+                    {tickets.filter(isManagementInformation).length===0?<p className="text-sm">Chưa có thông tin.</p>:tickets.filter(isManagementInformation).sort((a,b)=>(b.createdAtMs||0)-(a.createdAtMs||0)).map(t=><article key={t.id} className="border rounded-xl p-3 space-y-1">
+                      <div className="flex flex-wrap justify-between gap-2"><strong>{t.typeLabel}</strong><span className="text-xs">{t.weekLabel} · {t.date}</span></div>
+                      <p className="text-sm whitespace-pre-wrap">{t.description}</p>
+                      {t.type==='kiem_tra_ve_sinh'&&t.hygieneData?.kind===HYGIENE_INFORMATION_KIND&&t.status==='pending'&&activeRoleId==='gvcn'&&sessionKind==='teacher'&&teacherAccessState==='approved'&&<button disabled={processingTicketId===t.id} type="button" onClick={()=>handleModerateTicket(t,'approved')} className="px-3 py-1.5 rounded-lg bg-teal-50 text-teal-800 text-xs font-bold">Đã ghi nhận (tùy chọn)</button>}
+                      {t.type==='kiem_tra_ve_sinh'&&t.hygieneData?.kind===HYGIENE_INFORMATION_KIND&&t.status==='approved'&&<span className="text-xs text-teal-700">GVCN đã ghi nhận</span>}
+                    </article>)}
+                  </section>
+                ) : moderationSubTab === 'tickets' ? (
+                  <ModerationTab
+                    activeRoleId={activeRoleId}
+                    currentRole={currentRole}
+                    classConfig={classConfig}
+                    tickets={moderationTicketsFiltered}
+                    filteredModerationTickets={filteredModerationTickets}
+                    eligibleFilteredTickets={eligibleFilteredTickets}
+                    pendingCount={stats.pendingCount}
+                    modFilterStatus={modFilterStatus}
+                    setModFilterStatus={setModFilterStatus}
+                    modFilterType={modFilterType}
+                    setModFilterType={setModFilterType}
+                    selectedTicketIds={selectedTicketIds}
+                    setSelectedTicketIds={setSelectedTicketIds}
+                    batchApprovalReport={batchApprovalReport}
+                    setBatchApprovalReport={setBatchApprovalReport}
+                    processingTicketId={processingTicketId}
+                    auditLogs={auditLogs}
+                    evaluateTicketBatchEligibility={evaluateTicketBatchEligibility}
+                    onOpenBatchConfirmModal={handleOpenBatchConfirmModal}
+                    onModerateTicket={handleModerateTicket}
+                  />
+                ) : moderationSubTab === 'flexible' ? (
+                  <><TeamWeeklyPacketPanel ownerUid={user.uid} workspaceId={classWorkspaceId} academicYearId={classConfig.schoolYear} role="teacher" isWeekLocked={isFlexibleWeekLocked} records={flexibleRecords} weekNumber={parseWeekNumber(selectedEmulationWeek || 1)} preview={isRealOfficer || activeRoleId !== 'gvcn' || sessionKind !== 'teacher' || teacherAccessState !== 'approved'} onToast={showToast}/>
+                  <FlexibleModerationPanel
+                    records={flexibleRecords}
+                    config={flexibleConfig}
+                    auditLogs={flexibleAuditLogs}
+                    classConfig={classConfig}
+                    isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+                    onApproveRecord={handleApproveFlexibleRecord}
+                    onBulkApproveCommon={handleBulkApproveCommonFlexible}
+                    onUpdateRecordDecision={handleDecideFlexibleRecord}
+                    onConvertAbsence={handleConvertFlexibleAbsence}
+                    onReclassifyRecord={handleReclassifyFlexibleRecord}
+                    onToast={showToast}
+                    isWeekLocked={isFlexibleWeekLocked}
+                  /></>
+                ) : (
+                  <CrossSourceReviewPanel
+                    flexibleRecords={flexibleRecords}
+                    tickets={tickets}
+                    attendanceRecords={attendanceRecords}
+                    students={students}
+                    context={{
+                      ownerUid: user?.uid || '',
+                      workspaceId: classWorkspaceId || '',
+                      classId: classWorkspaceId || '',
+                      academicYearId: classConfig.schoolYear || '',
+                    }}
+                    activeRoleId={activeRoleId}
+                    isRealOfficer={isRealOfficer}
+                    isTeacherApproved={teacherAccessState === 'approved'}
+                    canonicalScope={{
+                      ownerUid: user?.uid || '', workspaceId: classWorkspaceId,
+                      classId: classWorkspaceId, academicYearId: classConfig.schoolYear,
+                      sessionKind, teacherAccessState, userRootReady,
+                      classConfigLoaded: classConfigLoaded && canonicalReadReady,
+                      needsFirstWorkspaceSetup, activeRoleId, isRealOfficer,
+                      isTeacherApproved: teacherAccessState === 'approved' && (isPrimaryAdmin || canonicalTeacherProof === user?.uid),
+                    }}
+                    canonicalReads={canonicalReadReady ? canonicalReads : undefined}
+                  />
+                )}
+              </div>
+            );
+          })()}
 
           {!isRealOfficer && activeTab === 'flexible_config' && (
             <FlexibleConfigTab
@@ -8444,9 +10104,8 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               records={flexibleRecords}
               weekSnapshots={flexibleWeekSnapshots}
               classConfig={classConfig}
-              isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+              isTeacher={mayOpenHistoryMenu && emulationMenuMode !== 'unknown'}
               onSaveConfig={handleSaveFlexibleConfig}
-              onSwitchMethod={handleSwitchEmulationMethod}
               onConvertLegacyExcusedRecord={(rec, reason) =>
                 handleConvertFlexibleAbsence(rec, 'excused_absence', reason)
               }
@@ -8459,15 +10118,27 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               <FlexibleTeamEntryTab
                 students={students}
                 config={flexibleConfig}
+                verifiedHistory={activeVerifiedHistory}
                 records={flexibleRecords}
                 attendanceRecords={attendanceRecords}
                 classConfig={classConfig}
                 ownerUid={isRealOfficer && officerMembership ? officerMembership.teacherUid : user.uid}
                 workspaceId={isRealOfficer && officerMembership ? officerMembership.workspaceId : classWorkspaceId}
                 isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
-                assignedTeam={isRealOfficer && officerMembership ? Number(officerMembership.assignedTeam) || 1 : null}
+                isTeacherActing={!isRealOfficer && activeRoleId !== 'gvcn' && activeRoleId !== 'test_mode'}
+                previewMode={!isRealOfficer && activeRoleId === 'test_mode'}
+                assignedTeam={
+                  isRealOfficer && officerMembership
+                    ? Number(officerMembership.assignedTeam) || 0
+                    : currentRole.team
+                      ? Number(currentRole.team)
+                      : (!isRealOfficer && activeRoleId.startsWith('to_truong_') 
+                          ? Number(activeRoleId.replace('to_truong_', '')) || 0 
+                          : (!isRealOfficer && activeRoleId === 'test_mode' ? 1 : 0))
+                }
                 currentWeekNumber={parseWeekNumber(selectedEmulationWeek || 1)}
                 onCancelOwnRecord={handleCancelOwnFlexibleRecord}
+                isWeekLocked={isFlexibleWeekLocked}
                 onToast={showToast}
               />
             )}
@@ -8476,11 +10147,14 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             <FlexibleTeamStandingsTab
               students={students}
               records={flexibleRecords}
-              config={flexibleConfig}
+              verifiedHistory={teacherVerifiedHistory}
+              ownerUid={user.uid}
+              workspaceId={classWorkspaceId}
               teamHistory={flexibleTeamHistory}
               weekSnapshots={flexibleWeekSnapshots}
               classConfig={classConfig}
               isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+              verifiedCloseSources={canonicalReadReady && sessionKind === 'teacher' && teacherAccessState === 'approved' && userRootReady && classConfigLoaded && !needsFirstWorkspaceSetup}
               onLockWeek={handleLockFlexibleWeek}
               onReopenWeek={handleReopenFlexibleWeek}
               onSelectStudentProfile={(st) => {
@@ -8596,6 +10270,18 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             />
           )}
 
+          {(!officerAllowedTabs || officerAllowedTabs.has('class_memories')) && activeTab === 'class_memories' && (
+            <ClassMemoriesTab
+              classConfig={classConfig}
+              memories={classMemories}
+              canEdit={!isRealOfficer && sessionKind === 'teacher' && activeRoleId === 'gvcn'}
+              onSaveMemory={handleSaveClassMemory}
+              onTogglePin={handleToggleClassMemoryPin}
+              onDeleteMemory={handleDeleteClassMemory}
+              onToast={showToast}
+            />
+          )}
+
           {!isRealOfficer && activeTab === 'my_subject' && (
             <MySubjectTab
               activeRoleId={activeRoleId}
@@ -8664,7 +10350,10 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onSaveErrorLogs={handleSaveErrorLogs}
               onToggleErrorFixedStatus={handleToggleErrorFixedStatus}
               onNavigateToParentComm={(studentId) => {
+                if (sessionKind !== 'teacher' || teacherAccessState !== 'approved' || activeRoleId !== 'gvcn' || isRealOfficer || !userRootReady || !classConfigLoaded || needsFirstWorkspaceSetup || !classWorkspaceId) return;
+                if (!studentId || students.filter((st) => st.id === studentId).length !== 1) return;
                 setSelectedCommStudentId(studentId);
+                setCommStudentScope(JSON.stringify([user.uid, classWorkspaceId, classConfig.schoolYear]));
                 setActiveTab('parent_comm');
               }}
               onShowToast={showToast}
@@ -8694,8 +10383,11 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             />
           )}
 
-          {!isRealOfficer && activeTab === 'vnedu_import' && (
+          {!isRealOfficer && sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn' && userRootReady && classConfigLoaded && !needsFirstWorkspaceSetup && Boolean(classWorkspaceId) && activeTab === 'vnedu_import' && (
             <VneduImportTab
+              key={JSON.stringify([user.uid,classWorkspaceId,classConfig.schoolYear,activeRoleId])}
+              onSaveFinalResults={handleSaveFinalResults}
+              onRememberFinalLinks={handleRememberFinalLinks}
               activeRoleId={activeRoleId}
               classConfig={classConfig}
               students={students}
@@ -8786,9 +10478,12 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
             />
           )}
 
-          {!isRealOfficer && activeTab === 'parent_comm' && (
+          {!isRealOfficer && sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn' && userRootReady && classConfigLoaded && !needsFirstWorkspaceSetup && Boolean(classWorkspaceId) && activeTab === 'parent_comm' && (
             <PedagogicalAssistantTab
+              key={JSON.stringify([user.uid, classWorkspaceId, classConfig.schoolYear])}
               classWorkspaceId={classWorkspaceId}
+              initialStudentId={commStudentScope === JSON.stringify([user.uid, classWorkspaceId, classConfig.schoolYear]) ? selectedCommStudentId : ''}
+              onBackToRoster={() => setActiveTab('students')}
               classConfig={classConfig}
               students={students}
               studentPii={studentPiiMap}
@@ -8796,6 +10491,10 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               activeSubjectSlug={activeSubjectSlug}
               activeSubjectName={classConfig.subject || 'Ngữ văn'}
               weeklySnapshots={weeklySnapshots}
+              emulationMode={emulationMenuMode}
+              flexibleWeekSnapshots={flexibleWeekSnapshots}
+              evidenceOwnerUid={user.uid}
+              semester1EndWeek={flexibleConfig.ownerUid === user.uid && flexibleConfig.workspaceId === classWorkspaceId ? flexibleConfig.semester1EndWeek : undefined}
               tickets={tickets}
               grade12Profiles={grade12Profiles}
               observationsById={pedagogicalObservationsMap}
@@ -8885,6 +10584,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onSwitchWorkspace={handleSwitchWorkspace}
             />
           )}
+          </> : <p className="rounded-xl border bg-white p-4 text-sm text-slate-600">Phân hệ không thuộc phương thức hiện đang hiển thị. Hãy chọn một mục trong menu.</p>}
           </ErrorBoundary>
         </div>
       </main>

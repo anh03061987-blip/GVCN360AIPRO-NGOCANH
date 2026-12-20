@@ -4,6 +4,10 @@ import {
   DollarSign,
   Activity,
   BookOpen,
+  ClipboardCheck,
+  Users,
+  Package,
+  FileText,
 } from 'lucide-react';
 import type { EmulationStandards, RoleDefinition, TicketType } from '../types/gvcn';
 
@@ -29,7 +33,7 @@ export const ROLES: RoleDefinition[] = [
     badgeColor: 'bg-indigo-900 text-white',
     scope: 'Toàn quyền quản trị lớp, phê duyệt phiếu, cấu hình năm học & AI',
     canApprove: true,
-    allowedTicketTypes: ['diem_danh', 'ne_nep', 'thu_chi', 'chi_doan', 'hoc_tap'],
+    allowedTicketTypes: ['diem_danh', 'ne_nep', 'thu_chi', 'chi_doan', 'hoc_tap', 'lich_truc_nhat', 'kiem_tra_ve_sinh'],
   },
   {
     id: 'lop_truong',
@@ -45,7 +49,7 @@ export const ROLES: RoleDefinition[] = [
     badgeColor: 'bg-emerald-700 text-white',
     scope: 'Theo dõi trực nhật, vệ sinh, lao động cả lớp & lập phiếu nề nếp/lao động gửi GVCN duyệt',
     canApprove: false,
-    allowedTicketTypes: ['ne_nep'],
+    allowedTicketTypes: ['ne_nep', 'lich_truc_nhat', 'kiem_tra_ve_sinh'],
   },
   {
     id: 'to_truong_1',
@@ -99,6 +103,14 @@ export const ROLES: RoleDefinition[] = [
     canApprove: false,
     allowedTicketTypes: ['chi_doan'],
   },
+  {
+    id: 'test_mode',
+    title: 'Kiểm thử 360 (Độc lập)',
+    badgeColor: 'bg-amber-600 text-white',
+    scope: 'Môi trường kiểm thử mô phỏng/độc lập, không ảnh hưởng dữ liệu chính thức',
+    canApprove: false,
+    allowedTicketTypes: ['diem_danh', 'ne_nep'],
+  },
 ];
 
 export const TICKET_TYPES: Record<
@@ -110,6 +122,11 @@ export const TICKET_TYPES: Record<
   thu_chi: { label: 'Phiếu Thu / Chi Quỹ lớp', icon: DollarSign, color: 'text-amber-700 bg-amber-50 border-amber-200' },
   chi_doan: { label: 'Hoạt động Chi đoàn', icon: Activity, color: 'text-rose-700 bg-rose-50 border-rose-200' },
   hoc_tap: { label: 'Ghi nhận Học tập', icon: BookOpen, color: 'text-indigo-700 bg-indigo-50 border-indigo-200' },
+  lich_truc_nhat: { label: 'Lịch Trực nhật & Vệ sinh', icon: ClipboardCheck, color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
+  kiem_tra_ve_sinh: { label: 'Kiểm tra Vệ sinh Lớp học', icon: ClipboardCheck, color: 'text-teal-700 bg-teal-50 border-teal-200' },
+  lao_dong_tap_the: { label: 'Lao động tập thể', icon: Users, color: 'text-indigo-700 bg-indigo-50 border-indigo-200' },
+  quan_ly_tai_san: { label: 'Quản lý tài sản', icon: Package, color: 'text-cyan-700 bg-cyan-50 border-cyan-200' },
+  bao_cao_tuan: { label: 'Báo cáo tuần Phó lao động', icon: FileText, color: 'text-amber-700 bg-amber-50 border-amber-200' },
 };
 
 export const DEFAULT_EMULATION_STANDARDS: EmulationStandards = {
@@ -208,6 +225,8 @@ export const DEFAULT_ERROR_CATEGORIES = [
   'Đọc thiếu dữ kiện',
   'Lập luận hoặc trình bày chưa chính xác',
   'Lỗi khác do giáo viên nhập',
+  'Trực nhật lớp không sạch',
+  'Không thực hiện nhiệm vụ phân công',
 ];
 
 export const WEEK_OPTIONS = Array.from({ length: 35 }, (_, i) => `Tuần ${i + 1}`);

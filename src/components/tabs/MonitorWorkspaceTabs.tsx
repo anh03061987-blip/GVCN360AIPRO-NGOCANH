@@ -18,6 +18,9 @@ import {
   LogOut,
   ShieldCheck,
   UserCircle,
+  LayoutDashboard,
+  Trophy,
+  Calendar,
 } from 'lucide-react';
 import { ROLES } from '../../constants/gvcnConstants';
 import type {
@@ -26,7 +29,13 @@ import type {
   OfficerMembershipRecord,
   StudentRecord,
   TicketRecord,
+  FlexibleEmulationRecord,
+  FlexibleEmulationConfig,
 } from '../../types/gvcn';
+import {
+  formatFlexiblePoint,
+  getFlexibleStatusMeta,
+} from '../../utils/flexibleEmulation';
 
 function formatTicketStatus(status: TicketRecord['status']) {
   if (status === 'approved') {
@@ -54,7 +63,18 @@ function formatTicketStatus(status: TicketRecord['status']) {
 }
 
 function getTodayIso(): string {
-  return new Date().toISOString().split('T')[0];
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const pick = (type: string) => parts.find(p => p.type === type)?.value || '';
+  return `${pick('year')}-${pick('month')}-${pick('day')}`;
+}
+
+// LT-FAST-02A: manual week selection until a shared school calendar is configured.
+const MONITOR_WEEK_OPTIONS = Array.from({ length: 35 }, (_, i) => `Tuần ${i + 1}`);
+function normalizeMonitorWeek(value: string): string | null {
+  const match = /^(?:Tuần\s+)?([1-9][0-9]*)$/iu.exec(value.trim());
+  if (!match) return null;
+  const label = `Tuần ${Number(match[1])}`;
+  return MONITOR_WEEK_OPTIONS.includes(label) ? label : null;
 }
 
 function extractTeamReportsForDate(tickets: TicketRecord[], targetDate: string) {
@@ -81,6 +101,7 @@ interface MonitorOverviewTabProps {
   students: StudentRecord[];
   tickets: TicketRecord[];
   attendanceRecords: AttendanceRecord[];
+  showFlexibleShortcut?: boolean;
   onNavigate: (tabId: string) => void;
 }
 
@@ -91,6 +112,7 @@ export function MonitorOverviewTab({
   students,
   tickets,
   attendanceRecords,
+  showFlexibleShortcut = false,
   onNavigate,
 }: MonitorOverviewTabProps) {
   const today = getTodayIso();
@@ -115,7 +137,7 @@ export function MonitorOverviewTab({
   );
 
   const myTickets = useMemo(
-    () => tickets.filter((t) => t.submittedByUid === currentUserUid),
+    () => tickets.filter((t) => Boolean(currentUserUid) && t.submittedByUid === currentUserUid && t.submittedByRole === 'lop_truong' && ['diem_danh', 'ne_nep'].includes(t.type)),
     [tickets, currentUserUid]
   );
 
@@ -129,7 +151,7 @@ export function MonitorOverviewTab({
     [myTickets, today]
   );
 
-  const latestOfficialAttendance = attendanceRecords[0] || null;
+  const latestOfficialAttendance = [...attendanceRecords].sort((a,b) => b.date.localeCompare(a.date) || (a.session === b.session ? 0 : a.session === 'Chiều' ? -1 : 1))[0] || null;
   const missingTeams = [1, 2, 3, 4].filter((t) => teamReportsToday[t].length === 0);
 
   return (
@@ -148,7 +170,7 @@ export function MonitorOverviewTab({
               KHÔNG GIAN LÀM VIỆC LỚP TRƯỞNG – LỚP {classConfig.className}
             </h1>
             <p className="text-xs sm:text-sm text-teal-100/95">
-              Xin chào <strong>{membership.studentName}</strong> (<code>{membership.nickname}</code>).
+              Xin chào <strong>{membership.studentName}</strong> {membership.nickname ? <> (<code>{membership.nickname}</code>)</> : null}.
               Mọi báo cáo gửi từ không gian này sẽ được chuyển trực tiếp vào Trung tâm kiểm duyệt của GVCN.
             </p>
           </div>
@@ -159,7 +181,7 @@ export function MonitorOverviewTab({
               className="px-4 py-2.5 rounded-xl bg-white text-[#102744] hover:bg-teal-50 text-xs font-bold shadow-xs flex items-center gap-2"
             >
               <ClipboardCheck className="w-4 h-4 text-[#0C9BA6]" />
-              <span>Theo dõi chuyên cần</span>
+              <span>Điểm danh nhanh / Báo cáo 4 tổ</span>
             </button>
             <button
               type="button"
@@ -235,7 +257,7 @@ export function MonitorOverviewTab({
                 Ngày {latestOfficialAttendance.date} ({latestOfficialAttendance.session})
               </div>
               <div className="text-[11px] text-slate-500 line-clamp-2">
-                {latestOfficialAttendance.absentSummary}
+                {latestOfficialAttendance.totalStudents !== students.length && <span className="block text-amber-700">Sĩ số của bản ghi lịch sử: {latestOfficialAttendance.totalStudents}; hiện tại: {students.length}.</span>}{latestOfficialAttendance.absentSummary}
               </div>
             </>
           ) : (
@@ -257,8 +279,40 @@ export function MonitorOverviewTab({
             </span>
             <span className="text-emerald-700 font-semibold">
               Đã duyệt: {myTickets.filter((t) => t.status === 'approved').length}
-            </span>
+            </span><span>Cần sửa: {myTickets.filter(t=>t.status==='needs_revision').length}</span><span>Từ chối: {myTickets.filter(t=>t.status==='rejected').length}</span>
           </div>
+        </div>
+      </div>
+
+      {/* Các phân hệ nghiệp vụ Lớp trưởng đã hoàn thiện */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+        <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[#0C9BA6]" />
+          <span>Hệ thống phân hệ nghiệp vụ Lớp trưởng</span>
+        </h3>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 text-xs font-bold">
+          {[
+            { id: 'monitor_overview', label: '1. Tổng quan', icon: LayoutDashboard },
+            { id: 'monitor_attendance', label: '2. Điểm danh', icon: ClipboardCheck },
+            { id: 'monitor_teams', label: '3. Báo cáo 4 tổ', icon: Users },
+            { id: 'monitor_emulation', label: '4. Thi đua 360', icon: Trophy },
+            { id: 'monitor_report', label: '5. Báo cáo lớp', icon: FileText },
+            { id: 'monitor_tickets', label: '6. Phiếu đã gửi', icon: Send },
+            { id: 'monitor_account', label: '7. Tài khoản', icon: UserCircle },
+          ].filter(m=>m.id !== 'monitor_emulation' || showFlexibleShortcut).map((m) => {
+            const Icon = m.icon;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onNavigate(m.id)}
+                className="p-3 rounded-xl bg-slate-50 hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-[#102744] flex flex-col items-center text-center gap-1.5 transition-all shadow-2xs"
+              >
+                <Icon className="w-5 h-5 text-[#0C9BA6]" />
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -285,7 +339,7 @@ export function MonitorOverviewTab({
                     : `Đôn đốc Tổ ${missingTeams.join(', ')} gửi báo cáo điểm danh`}
                 </div>
                 <div className="text-[11px] opacity-80 mt-0.5">
-                  Lớp trưởng theo dõi tiến độ 4 tổ trước khi tổng hợp gửi GVCN.
+                  Báo cáo 4 tổ dùng để đối chiếu; không bắt buộc chờ đủ 4 tổ.
                 </div>
               </div>
               <button
@@ -405,130 +459,321 @@ export function MonitorOverviewTab({
 // ============================================================================
 // 2. THEO DÕI CHUYÊN CẦN (LỚP TRƯỞNG)
 // ============================================================================
+type QuickStatus = 'unknown' | 'present' | 'excused' | 'unexcused' | 'late' | 'unverified';
+const QUICK_LABELS: Record<QuickStatus, string> = { unknown: 'Chưa ghi nhận', present: 'Có mặt', excused: 'Vắng CP', unexcused: 'Vắng KP', late: 'Đi muộn', unverified: 'Vắng chưa xác minh' };
+export interface MonitorAttendancePayload {
+  date: string;
+  session: 'Sáng' | 'Chiều';
+  weekLabel: string;
+  totalStudents: number;
+  presentCount: number;
+  excusedCount: number;
+  unexcusedCount: number;
+  lateCount: number;
+  unverifiedCount: number;
+  unknownCount: number;
+  issuesForTeacher: string;
+  direct: boolean;
+  details: string;
+  attendanceDetails?: {
+    studentId: string;
+    studentCode: string;
+    studentName: string;
+    teamId: number;
+    status: QuickStatus;
+    note?: string;
+  }[];
+}
 interface MonitorAttendanceTabProps {
   classConfig: ClassConfig;
   allowDirectClassAttendance: boolean;
+  previewMode: boolean;
   students: StudentRecord[];
   tickets: TicketRecord[];
   attendanceRecords: AttendanceRecord[];
-  attendanceDate: string;
-  setAttendanceDate: (d: string) => void;
-  attendanceSession: 'Sáng' | 'Chiều';
-  setAttendanceSession: (s: 'Sáng' | 'Chiều') => void;
-  dailyAttendanceDraft: Record<
-    string,
-    { status: 'present' | 'excused' | 'unexcused' | 'late'; note: string }
-  >;
-  setDailyAttendanceDraft: React.Dispatch<
-    React.SetStateAction<
-      Record<string, { status: 'present' | 'excused' | 'unexcused' | 'late'; note: string }>
-    >
-  >;
-  isSavingAttendance: boolean;
-  onSaveDirectClassAttendanceTicket: () => Promise<void>;
-  onSubmitAttendanceSummary: (payload: {
-    date: string;
-    session: 'Sáng' | 'Chiều';
-    totalStudents: number;
-    presentCount: number;
-    excusedCount: number;
-    unexcusedCount: number;
-    lateCount: number;
-    unverifiedCount: number;
-    issuesForTeacher: string;
-  }) => Promise<void>;
+  onSubmitAttendanceSummary: (payload: MonitorAttendancePayload) => Promise<void>;
+  onSaveDraft?: (date: string, session: string, draft: any) => Promise<boolean>;
+  onRestoreDraft?: (date: string, session: string) => Promise<any>;
+  onDeleteDraft?: (date: string, session: string) => Promise<boolean>;
 }
-
-export function MonitorAttendanceTab({
-  classConfig,
-  allowDirectClassAttendance,
-  students,
-  tickets,
-  attendanceRecords,
-  attendanceDate,
-  setAttendanceDate,
-  attendanceSession,
-  setAttendanceSession,
-  dailyAttendanceDraft,
-  setDailyAttendanceDraft,
-  isSavingAttendance,
-  onSaveDirectClassAttendanceTicket,
-  onSubmitAttendanceSummary,
-}: MonitorAttendanceTabProps) {
-  const [presentCount, setPresentCount] = useState<number>(students.length);
-  const [excusedCount, setExcusedCount] = useState<number>(0);
-  const [unexcusedCount, setUnexcusedCount] = useState<number>(0);
-  const [lateCount, setLateCount] = useState<number>(0);
-  const [unverifiedCount, setUnverifiedCount] = useState<number>(0);
-  const [issuesForTeacher, setIssuesForTeacher] = useState('');
-  const [isSubmittingSummary, setIsSubmittingSummary] = useState(false);
-
-  const teamReports = useMemo(
-    () => extractTeamReportsForDate(tickets, attendanceDate),
-    [tickets, attendanceDate]
-  );
-
-  const handleSummarySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmittingSummary(true);
-    try {
-      await onSubmitAttendanceSummary({
-        date: attendanceDate,
-        session: attendanceSession,
-        totalStudents: students.length,
-        presentCount: Math.max(0, Number(presentCount) || 0),
-        excusedCount: Math.max(0, Number(excusedCount) || 0),
-        unexcusedCount: Math.max(0, Number(unexcusedCount) || 0),
-        lateCount: Math.max(0, Number(lateCount) || 0),
-        unverifiedCount: Math.max(0, Number(unverifiedCount) || 0),
-        issuesForTeacher: issuesForTeacher.trim(),
-      });
-      setIssuesForTeacher('');
-    } finally {
-      setIsSubmittingSummary(false);
+export function MonitorAttendanceTab({classConfig, allowDirectClassAttendance, previewMode, students, tickets, attendanceRecords, onSubmitAttendanceSummary, onSaveDraft, onRestoreDraft, onDeleteDraft}: MonitorAttendanceTabProps) {
+  const [attendanceDate, setAttendanceDate] = useState(getTodayIso);
+  const [attendanceSession, setAttendanceSession] = useState<'Sáng' | 'Chiều'>('Sáng');
+  const [teamFilter, setTeamFilter] = useState('all');
+  const [studentSearch, setStudentSearch] = useState('');
+  const [sortByTeam, setSortByTeam] = useState(false);
+  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
+  type Draft = { entries: Record<string, {status: QuickStatus; note: string}>; weekLabel: string; issues: string; counts: {present: number; excused: number; unexcused: number; late: number; unverified: number} };
+  const empty = (): Draft => ({entries:{}, weekLabel:'', issues:'', counts:{present:0, excused:0, unexcused:0, late:0, unverified:0}});
+  const key = `${attendanceDate}_${attendanceSession}`;
+  const [drafts,setDrafts] = useState<Record<string,Draft>>({});
+  const draft = drafts[key] || empty();
+  const update = (fn: (old:Draft)=>Draft) => setDrafts(prev=>({...prev,[key]:fn(prev[key] || empty())}));
+  const [busy,setBusy] = useState(false);
+  const submitting = React.useRef(false);
+  const [message,setMessage] = useState('');
+  const [error,setError] = useState('');
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [lastSent,setLastSent] = useState<Record<string,string>>({});
+  const direct = allowDirectClassAttendance || previewMode;
+  const orderedStudents = useMemo(() => students.map((student, index) => ({ student, index })).sort((a,b) => {
+    const rank = (student: StudentRecord) => typeof student.rosterOrder === 'number' && Number.isFinite(student.rosterOrder) ? student.rosterOrder : Number.MAX_SAFE_INTEGER;
+    return rank(a.student) - rank(b.student) || a.index - b.index;
+  }).map(({student}) => student), [students]);
+  const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('vi').replace(/đ/g,'d');
+  const visible = orderedStudents.filter(s => (teamFilter==='all'||String(s.team)===teamFilter) && fold(s.fullName).includes(fold(studentSearch.trim())));
+  if (sortByTeam) visible.sort((a,b) => Number(a.team)-Number(b.team));
+  const getEntry = (id:string) => draft.entries[id] || {status:'unknown' as QuickStatus,note:''};
+  const counts = direct ? { present: students.filter(s=>['present','late'].includes(getEntry(s.id).status)).length, excused:students.filter(s=>getEntry(s.id).status==='excused').length, unexcused:students.filter(s=>getEntry(s.id).status==='unexcused').length, late:students.filter(s=>getEntry(s.id).status==='late').length, unverified:students.filter(s=>getEntry(s.id).status==='unverified').length } : draft.counts;
+  const unknownCount = students.length - counts.present - counts.excused - counts.unexcused - counts.unverified;
+  const teamReports = useMemo(()=>{
+    const byTeam = extractTeamReportsForDate(tickets, attendanceDate);
+    const other = attendanceSession==='Sáng'?'chiều':'sáng';
+    Object.keys(byTeam).forEach(k=>{const n=Number(k);byTeam[n]=byTeam[n].filter(t=> !t.category.toLocaleLowerCase('vi').includes(other));});
+    return byTeam;
+  },[tickets,attendanceDate,attendanceSession]);
+  const validateAttendanceCounts = (c: { present: number; excused: number; unexcused: number; late: number; unverified: number }) => {
+    const { present, excused, unexcused, late, unverified } = c;
+    if (!Number.isInteger(present) || present < 0 ||
+        !Number.isInteger(excused) || excused < 0 ||
+        !Number.isInteger(unexcused) || unexcused < 0 ||
+        !Number.isInteger(late) || late < 0 ||
+        !Number.isInteger(unverified) || unverified < 0) {
+      return { valid: false, message: 'Tất cả số lượng phải là số nguyên không âm.', unknownCount: 0 };
     }
+    const sumAbsences = excused + unexcused + unverified;
+    const assignedTotal = present + sumAbsences;
+    if (assignedTotal > students.length) {
+      return { valid: false, message: `Tổng số học sinh có mặt (${present}) và vắng (${sumAbsences}) là ${assignedTotal}, vượt quá sĩ số lớp (${students.length}). Vui lòng kiểm tra lại.`, unknownCount: 0 };
+    }
+    if (late > present) {
+      return { valid: false, message: `Số học sinh đi muộn (${late}) không được lớn hơn số học sinh có mặt (${present}).`, unknownCount: 0 };
+    }
+    const unk = students.length - assignedTotal;
+    if (unk < 0) {
+      return { valid: false, message: 'Số học sinh chưa ghi nhận không được âm.', unknownCount: 0 };
+    }
+    return { valid: true, message: '', unknownCount: unk };
   };
 
-  return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
+  const submit = async (e:React.FormEvent) => {
+    e.preventDefault(); if(submitting.current)return; setError('');setMessage('');
+    const normalizedWeek = normalizeMonitorWeek(draft.weekLabel);
+    if(!attendanceDate || !normalizedWeek) {setError('Chọn ngày và tuần học đúng theo kế hoạch của GVCN.');return;}
+    const val = validateAttendanceCounts(counts);
+    if (!val.valid) {
+      setError(val.message);
+      return;
+    }
+    if(val.unknownCount === students.length){setError('Cần có ít nhất một học sinh đã ghi nhận.');return;}
+    const details = direct ? students.filter(s=>(getEntry(s.id).status!=='present' && getEntry(s.id).status!=='unknown') || getEntry(s.id).note.trim()).map(s=>{const en=getEntry(s.id);return `${s.fullName}: ${QUICK_LABELS[en.status]}${en.note.trim()?' ('+en.note.trim()+')':''}`;}).join('; ') : '';
+    const unknownNames=direct?students.filter(s=>getEntry(s.id).status==='unknown').map(s=>s.fullName).join(', '):'';
+    const attendanceDetails = direct ? students.map(s => {
+      const en = getEntry(s.id);
+      return {
+        studentId: s.id,
+        studentCode: s.code || '',
+        studentName: s.fullName,
+        teamId: Number(s.team) || 1,
+        status: en.status,
+        note: en.note.trim(),
+      };
+    }) : [];
+    const payload:MonitorAttendancePayload={date:attendanceDate,session:attendanceSession,weekLabel:normalizedWeek,totalStudents:students.length,presentCount:counts.present,excusedCount:counts.excused,unexcusedCount:counts.unexcused,lateCount:counts.late,unverifiedCount:counts.unverified,unknownCount:val.unknownCount,issuesForTeacher:draft.issues.trim(),direct,details:[details,unknownNames?'Chưa ghi nhận: '+unknownNames:''].filter(Boolean).join(' | '), attendanceDetails};
+    const sig=JSON.stringify(payload); if(lastSent[key]===sig){setError('Nội dung này đã được gửi trong phiên hiện tại.');return;}
+    submitting.current=true;setBusy(true);
+    try {if(!previewMode) await onSubmitAttendanceSummary(payload);setLastSent(prev=>({...prev,[key]:sig}));setMessage(previewMode?'Đã mô phỏng gửi báo cáo trong Preview. Không ghi Firestore, GVCN sẽ không nhận phiếu thử này.':'Máy chủ đã xác nhận phiếu chờ GVCN duyệt.');}catch(err){setError(err instanceof Error?err.message:'Không gửi được báo cáo.');}finally{submitting.current=false;setBusy(false);}
+  };
+  return <div className="space-y-6">
+    <form onSubmit={submit} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+      <h2 className="text-lg font-extrabold text-[#102744]">{direct?'Điểm danh nhanh toàn lớp':'Tổng hợp chuyên cần'} – Lớp {classConfig.className}</h2>
+      {previewMode&&<p className="p-3 rounded-xl bg-amber-50 text-amber-900 text-xs">Xem trước bằng tài khoản GVCN – chỉ mô phỏng nhập và gửi, không ghi dữ liệu. Đăng nhập tài khoản Lớp trưởng thật để gửi phiếu thực tế.</p>}
+      <p className="text-xs text-slate-600">Không cần chờ 4 Tổ trưởng. Báo cáo tổ ở bên dưới dùng để đối chiếu. Đi muộn được tính trong có mặt. Hỗ trợ lưu nháp, khôi phục và xóa nháp trên máy chủ.</p>
+      
+      {/* Draft persistence controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
         <div>
-          <h2 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-            <ClipboardCheck className="w-5 h-5 text-[#0C9BA6]" />
-            <span>Theo dõi chuyên cần – Lớp {classConfig.className}</span>
-          </h2>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Xem báo cáo điểm danh của 4 tổ trưởng (chỉ đọc), tổng hợp chuyên cần hằng ngày và gửi GVCN kiểm duyệt.
-          </p>
+          {lastSavedTime ? <>Đã lưu nháp máy chủ lúc: <strong className="text-emerald-700">{lastSavedTime}</strong></> : 'Bản nháp hiện tại chưa lưu lên máy chủ trong phiên này.'}
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            type="date"
-            value={attendanceDate}
-            onChange={(e) => setAttendanceDate(e.target.value)}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-[#102744]"
-          />
-          <select
-            value={attendanceSession}
-            onChange={(e) => setAttendanceSession(e.target.value as 'Sáng' | 'Chiều')}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-[#102744] bg-white"
-          >
-            <option value="Sáng">Buổi Sáng</option>
-            <option value="Chiều">Buổi Chiều</option>
-          </select>
+        <div className="flex flex-wrap gap-2">
+          {onSaveDraft && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setError(''); setMessage('');
+                const val = validateAttendanceCounts(counts);
+                if (!val.valid) {
+                  setError(val.message);
+                  return;
+                }
+                setBusy(true);
+                try {
+                  const ok = await onSaveDraft(attendanceDate, attendanceSession, draft);
+                  if (ok) setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Lưu nháp thất bại.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold"
+            >
+              Lưu nháp máy chủ
+            </button>
+          )}
+          {onRestoreDraft && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setError(''); setMessage(''); setBusy(true);
+                try {
+                  const res = await onRestoreDraft(attendanceDate, attendanceSession);
+                  if (res && res.draftData) {
+                    setDrafts(prev => ({ ...prev, [key]: res.draftData }));
+                    if (res.serverTime) setLastSavedTime(res.serverTime);
+                    setMessage('Đã khôi phục bản nháp từ máy chủ thành công!');
+                  } else {
+                    setMessage('Không có bản nháp đã lưu cho ngày và buổi này.');
+                  }
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Khôi phục nháp thất bại.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-900 font-bold"
+            >
+              Khôi phục nháp
+            </button>
+          )}
+          {onDeleteDraft && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setShowDeleteModal(true)}
+              className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-900 font-bold"
+            >
+              Xóa nháp
+            </button>
+          )}
         </div>
       </div>
 
+      {showDeleteModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4 border border-slate-200">
+            <h3 className="text-base font-extrabold text-[#102744]">Xác nhận xóa bản nháp máy chủ</h3>
+            <p className="text-xs text-slate-600">
+              Bạn có chắc chắn muốn xóa vĩnh viễn bản nháp điểm danh ngày <strong>{attendanceDate}</strong> ({attendanceSession}) trên máy chủ không? Thao tác này không thể hoàn tác.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowDeleteModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowDeleteModal(false);
+                  setError(''); setMessage(''); setBusy(true);
+                  try {
+                    if (onDeleteDraft) {
+                      const ok = await onDeleteDraft(attendanceDate, attendanceSession);
+                      if (ok) {
+                        setDrafts(prev => ({ ...prev, [key]: empty() }));
+                        setLastSavedTime(null);
+                        setMessage('Đã xóa bản nháp trên máy chủ.');
+                      }
+                    }
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Xóa nháp thất bại.');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+              >
+                Xác nhận xóa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <fieldset disabled={busy} className="space-y-4">
+      <div className="flex flex-wrap gap-3 items-end">
+        <label className="text-xs font-semibold">Ngày <input required type="date" value={attendanceDate} onChange={e=>{setAttendanceDate(e.target.value);setMessage('');setError('');}} className="block border rounded-lg p-2"/></label>
+        <label className="text-xs font-semibold">Buổi <select value={attendanceSession} onChange={e=>{setAttendanceSession(e.target.value as 'Sáng'|'Chiều');setMessage('');setError('');}} className="block border rounded-lg p-2"><option>Sáng</option><option>Chiều</option></select></label>
+        <label className="text-xs font-semibold">Tuần học <select required value={draft.weekLabel} onChange={e=>{update(d=>({...d,weekLabel:e.target.value}));setError('');setMessage('');}} className="block border border-slate-300 rounded-lg p-2 bg-white"><option value="">Chọn tuần học</option>{MONITOR_WEEK_OPTIONS.map(w=><option key={w} value={w}>{w}</option>)}</select></label>
+      </div>
+
+      {(() => {
+        const currentVal = validateAttendanceCounts(counts);
+        const displayUnknown = currentVal.valid ? currentVal.unknownCount : 'Dữ liệu không hợp lệ';
+        return (
+          <>
+            {!currentVal.valid && (
+              <div className="p-3 rounded-xl bg-rose-50 text-rose-900 text-xs font-bold border border-rose-200 flex items-center gap-2">
+                <span>⚠️ Dữ liệu không hợp lệ: {currentVal.message}</span>
+              </div>
+            )}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+              {[
+                ['Sĩ số', students.length],
+                ['Có mặt (gồm đi muộn)', counts.present],
+                ['Vắng CP', counts.excused],
+                ['Vắng KP', counts.unexcused],
+                ['Đi muộn', counts.late],
+                ['Vắng chưa xác minh', counts.unverified],
+                ['Chưa ghi nhận', displayUnknown],
+              ].map(([label, n]) => (
+                <div
+                  key={String(label)}
+                  className={`p-3 rounded-xl border ${
+                    label === 'Chưa ghi nhận' && !currentVal.valid
+                      ? 'bg-rose-50 border-rose-300 text-rose-900'
+                      : 'bg-slate-50'
+                  }`}
+                >
+                  <div>{label}</div>
+                  <strong className="text-lg">{typeof n === 'number' ? Number(n).toString() : n}</strong>
+                </div>
+              ))}
+            </div>
+          </>
+        );
+      })()}
+
+      {direct ? <>
+        <div className="flex flex-wrap gap-2 items-center"><button type="button" onClick={()=>update(d=>({...d,entries:{...d.entries,...Object.fromEntries(students.filter(s=>!d.entries[s.id]||d.entries[s.id].status==='unknown').map(s=>[s.id,{status:'present' as QuickStatus,note:d.entries[s.id]?.note||''}]))}}))} className="px-3 py-2 rounded-lg bg-teal-700 text-white text-xs font-bold">Xác nhận học sinh chưa ghi nhận có mặt (toàn lớp)</button><select value={teamFilter} onChange={e=>setTeamFilter(e.target.value)} className="border rounded-lg p-2 text-xs"><option value="all">Tất cả 4 tổ</option>{[1,2,3,4].map(t=><option key={t} value={t}>Tổ {t}</option>)}</select><input aria-label="Tìm học sinh" value={studentSearch} onChange={e=>setStudentSearch(e.target.value)} placeholder="Tìm tên học sinh" className="border border-slate-300 rounded-lg p-2 text-xs"/><label className="text-xs flex items-center gap-1"><input type="checkbox" checked={sortByTeam} onChange={e=>setSortByTeam(e.target.checked)}/> Sắp theo tổ</label></div>
+        <div className="max-h-96 overflow-auto border rounded-xl"><table className="w-full text-left text-xs"><thead className="sticky top-0 bg-slate-100"><tr><th className="p-2">STT lớp</th><th className="p-2">Học sinh</th><th>Tổ</th><th>Trạng thái</th><th>Ghi chú</th></tr></thead><tbody>{visible.map(s=>{const entry=getEntry(s.id);return <tr key={s.id} className="border-t border-slate-200"><td className="p-2 text-slate-600">{s.rosterOrder ?? '—'}</td><td className="p-2 font-semibold">{s.fullName}</td><td>{s.team}</td><td><select value={entry.status} onChange={e=>update(d=>({...d,entries:{...d.entries,[s.id]:{...entry,status:e.target.value as QuickStatus}}}))} className="border rounded p-1">{Object.entries(QUICK_LABELS).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></td><td><input value={entry.note} onChange={e=>update(d=>({...d,entries:{...d.entries,[s.id]:{...entry,note:e.target.value}}}))} className="border rounded p-1 w-full" placeholder="Ghi chú"/></td></tr>})}</tbody></table></div>
+      </> : <><p className="text-xs text-amber-800">Quyền điểm danh trực tiếp đang tắt. GVCN có thể bật trong Quản lý tài khoản Cán bộ lớp. Bạn vẫn có thể gửi số liệu tổng hợp thực tế.</p><div className="grid grid-cols-2 md:grid-cols-5 gap-2">{(['present','excused','unexcused','late','unverified'] as const).map(k=><label key={k} className="text-xs">{QUICK_LABELS[k]}<input type="number" min={0} max={students.length} value={draft.counts[k]} onChange={e=>{const valNum = e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0); update(d=>({...d,counts:{...d.counts,[k]:valNum}}));}} onBlur={e=>{const valNum = e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0); update(d=>({...d,counts:{...d.counts,[k]:valNum}}));}} className="block w-full border rounded p-2"/></label>)}</div></>}
+      <textarea value={draft.issues} onChange={e=>update(d=>({...d,issues:e.target.value}))} rows={3} placeholder="Thông tin cần GVCN đối chiếu..." className="w-full border rounded-xl p-3 text-sm"/>
+      {(() => {
+        const valCheck = validateAttendanceCounts(counts);
+        return (
+          <button type="submit" disabled={busy||students.length===0||!valCheck.valid} className="px-4 py-2 rounded-xl bg-[#0C9BA6] text-white font-bold text-sm disabled:opacity-50">
+            {busy?'Đang gửi...':previewMode?'Gửi thử (không ghi dữ liệu)':valCheck.unknownCount>0?'Gửi báo cáo tạm thời GVCN':'Gửi báo cáo điểm danh GVCN'}
+          </button>
+        );
+      })()}
+      </fieldset>
+      {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}{message&&<p role="status" className="text-sm text-teal-800">{message}</p>}
+    </form>
       {/* Phần 1: Báo cáo điểm danh từ 4 tổ trưởng (CHỈ ĐỌC) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
             <Eye className="w-4 h-4 text-[#0C9BA6]" />
-            <span>Thông tin điểm danh do 4 Tổ trưởng gửi ngày {attendanceDate}</span>
+            <span>Báo cáo 4 Tổ trưởng – {attendanceDate} · {attendanceSession}</span>
           </h3>
           <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg">
-            Chỉ đọc • Không tự sửa dữ liệu gốc tổ trưởng & không tự duyệt
+            Chỉ đọc · Phiếu thiếu buổi cần đối chiếu; không tự duyệt
           </span>
         </div>
 
@@ -593,206 +838,6 @@ export function MonitorAttendanceTab({
         </div>
       </div>
 
-      {/* Phần 2: Báo cáo tổng hợp chuyên cần hằng ngày gửi GVCN */}
-      <form
-        onSubmit={handleSummarySubmit}
-        className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4"
-      >
-        <div>
-          <h3 className="font-bold text-sm text-[#102744]">
-            Gửi Báo cáo tổng hợp điểm danh hằng ngày ({attendanceDate} • Buổi {attendanceSession})
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Tổng hợp số liệu từ 4 tổ và ghi rõ những vấn đề cần GVCN kiểm tra. Phiếu sẽ ở trạng thái Chờ GVCN duyệt.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-[11px] font-bold text-slate-500">Sĩ số lớp</div>
-            <div className="text-xl font-extrabold text-[#102744] mt-1">{students.length}</div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-emerald-700 mb-1">Có mặt</label>
-            <input
-              type="number"
-              min={0}
-              max={students.length || 100}
-              value={presentCount}
-              onChange={(e) => setPresentCount(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-emerald-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-sky-700 mb-1">Vắng có phép</label>
-            <input
-              type="number"
-              min={0}
-              max={students.length || 100}
-              value={excusedCount}
-              onChange={(e) => setExcusedCount(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-sky-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-rose-700 mb-1">Vắng không phép</label>
-            <input
-              type="number"
-              min={0}
-              max={students.length || 100}
-              value={unexcusedCount}
-              onChange={(e) => setUnexcusedCount(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-rose-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-amber-700 mb-1">Đi muộn</label>
-            <input
-              type="number"
-              min={0}
-              max={students.length || 100}
-              value={lateCount}
-              onChange={(e) => setLateCount(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-amber-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 mb-1">Chưa xác minh</label>
-            <input
-              type="number"
-              min={0}
-              max={students.length || 100}
-              value={unverifiedCount}
-              onChange={(e) => setUnverifiedCount(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-slate-800"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1">
-            Những vấn đề cần GVCN kiểm tra (ví dụ: tổ chưa báo cáo, học sinh vắng chưa liên hệ được...)
-          </label>
-          <textarea
-            rows={3}
-            value={issuesForTeacher}
-            onChange={(e) => setIssuesForTeacher(e.target.value)}
-            placeholder="Nhập ghi chú cụ thể để GVCN kiểm tra và xử lý..."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-hidden focus:ring-2 focus:ring-[#0C9BA6]"
-          />
-        </div>
-
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={isSubmittingSummary}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#102744] to-[#0C9BA6] hover:opacity-95 disabled:opacity-60 text-white text-sm font-bold shadow-xs flex items-center gap-2"
-          >
-            <Send className="w-4 h-4" />
-            <span>
-              {isSubmittingSummary ? 'Đang gửi GVCN...' : 'Gửi Báo cáo tổng hợp điểm danh'}
-            </span>
-          </button>
-        </div>
-      </form>
-
-      {/* Phần 3: Quyền bổ sung riêng - Điểm danh trực tiếp toàn lớp (mặc định TẮT) */}
-      {allowDirectClassAttendance ? (
-        <div className="bg-white rounded-2xl border border-teal-200 p-5 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-bold text-sm text-[#102744]">
-                Điểm danh trực tiếp toàn lớp (Quyền bổ sung đã được GVCN bật)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Chọn trạng thái từng học sinh rồi gửi phiếu điểm danh toàn lớp chờ GVCN kiểm duyệt.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isSavingAttendance}
-              onClick={onSaveDirectClassAttendanceTicket}
-              className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{isSavingAttendance ? 'Đang gửi phiếu...' : 'Gửi phiếu điểm danh toàn lớp'}</span>
-            </button>
-          </div>
-
-          <div className="overflow-x-auto max-h-96 border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="py-2.5 px-3">Học sinh</th>
-                  <th className="py-2.5 px-3">Tổ</th>
-                  <th className="py-2.5 px-3">Trạng thái</th>
-                  <th className="py-2.5 px-3">Ghi chú</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {students.map((st) => {
-                  const entry = dailyAttendanceDraft[st.id] || { status: 'present', note: '' };
-                  return (
-                    <tr key={st.id}>
-                      <td className="py-2 px-3 font-semibold text-[#102744]">{st.fullName}</td>
-                      <td className="py-2 px-3 text-slate-500">Tổ {st.team}</td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={entry.status}
-                          onChange={(e) =>
-                            setDailyAttendanceDraft((prev) => ({
-                              ...prev,
-                              [st.id]: {
-                                ...entry,
-                                status: e.target.value as 'present' | 'excused' | 'unexcused' | 'late',
-                              },
-                            }))
-                          }
-                          className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-xs"
-                        >
-                          <option value="present">Có mặt</option>
-                          <option value="excused">Vắng CP</option>
-                          <option value="unexcused">Vắng KP</option>
-                          <option value="late">Đi muộn</option>
-                        </select>
-                      </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={entry.note}
-                          onChange={(e) =>
-                            setDailyAttendanceDraft((prev) => ({
-                              ...prev,
-                              [st.id]: { ...entry, note: e.target.value },
-                            }))
-                          }
-                          placeholder="Ghi chú..."
-                          className="w-full px-2.5 py-1 rounded-lg border border-slate-200 text-xs"
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : (
-        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex items-start gap-3 text-xs text-slate-600">
-          <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-          <div>
-            <strong className="text-[#102744]">Điểm danh trực tiếp toàn lớp đang tắt (mặc định).</strong>{' '}
-            Theo quy định phân quyền, Lớp trưởng theo dõi báo cáo của 4 tổ trưởng và gửi báo cáo tổng hợp hằng ngày.
-            Nếu cần điểm danh trực tiếp toàn lớp, GVCN có thể bật quyền bổ sung riêng trong mục Quản lý tài khoản Cán bộ lớp.
-          </div>
-        </div>
-      )}
-
       {/* Phần 4: Lịch sử sổ điểm danh chính thức (chỉ đọc) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
         <h3 className="font-bold text-sm text-[#102744]">
@@ -822,8 +867,7 @@ export function MonitorAttendanceTab({
           </div>
         )}
       </div>
-    </div>
-  );
+    </div>;
 }
 
 // ============================================================================
@@ -831,6 +875,7 @@ export function MonitorAttendanceTab({
 // ============================================================================
 interface MonitorClassReportTabProps {
   classConfig: ClassConfig;
+  previewMode: boolean;
   onSubmitClassReport: (payload: {
     date: string;
     weekLabel: string;
@@ -845,9 +890,10 @@ interface MonitorClassReportTabProps {
 export function MonitorClassReportTab({
   classConfig,
   onSubmitClassReport,
+  previewMode,
 }: MonitorClassReportTabProps) {
   const [date, setDate] = useState(getTodayIso());
-  const [weekLabel, setWeekLabel] = useState('Tuần 1');
+  const [weekLabel, setWeekLabel] = useState('');
   const [generalSituation, setGeneralSituation] = useState('');
   const [studyAndDiscipline, setStudyAndDiscipline] = useState('');
   const [upcomingTasks, setUpcomingTasks] = useState('');
@@ -855,26 +901,33 @@ export function MonitorClassReportTab({
   const [teacherSupportProposals, setTeacherSupportProposals] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [notice,setNotice]=useState('');
+  const sending=React.useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    if(sending.current)return;
+    setError('');setNotice('');
+    const normalizedWeek = normalizeMonitorWeek(weekLabel);
+    if(!date || !normalizedWeek) {setError('Chọn ngày và nhập tuần học đúng theo kế hoạch.');return;}
     if (!generalSituation.trim()) {
       setError('Vui lòng nhập nội dung Tình hình chung trong ngày trước khi gửi GVCN.');
       return;
     }
 
-    setIsSubmitting(true);
+    if(previewMode){setNotice('Đã mô phỏng gửi báo cáo. Không ghi Firestore; cần tài khoản Lớp trưởng thật để gửi GVCN.');return;}
+    sending.current=true;setIsSubmitting(true);
     try {
       await onSubmitClassReport({
         date,
-        weekLabel,
+        weekLabel: normalizedWeek,
         generalSituation: generalSituation.trim(),
         studyAndDiscipline: studyAndDiscipline.trim(),
         upcomingTasks: upcomingTasks.trim(),
         positiveHighlights: positiveHighlights.trim(),
         teacherSupportProposals: teacherSupportProposals.trim(),
       });
+      setNotice('Máy chủ đã xác nhận phiếu chờ duyệt.');
       setGeneralSituation('');
       setStudyAndDiscipline('');
       setUpcomingTasks('');
@@ -883,7 +936,7 @@ export function MonitorClassReportTab({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể gửi báo cáo tình hình lớp.');
     } finally {
-      setIsSubmitting(false);
+      sending.current=false;setIsSubmitting(false);
     }
   };
 
@@ -902,6 +955,8 @@ export function MonitorClassReportTab({
         </p>
       </div>
 
+      {previewMode && <p className="p-3 bg-amber-50 rounded-xl text-xs text-amber-900">Chế độ xem trước – gửi thử không ghi Firestore.</p>}
+      {notice && <p role="status" className="text-sm text-teal-800">{notice}</p>}
       {error && (
         <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -922,13 +977,15 @@ export function MonitorClassReportTab({
         </div>
         <div>
           <label className="block text-xs font-bold text-slate-700 mb-1">Tuần học</label>
-          <input
-            type="text"
+          <select
+            required
             value={weekLabel}
-            onChange={(e) => setWeekLabel(e.target.value)}
-            placeholder="Ví dụ: Tuần 8"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-          />
+            onChange={(e) => { setWeekLabel(e.target.value); setError(''); setNotice(''); }}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"
+          >
+            <option value="">Chọn tuần học</option>
+            {MONITOR_WEEK_OPTIONS.map(w => <option key={w} value={w}>{w}</option>)}
+          </select>
         </div>
       </div>
 
@@ -1006,7 +1063,7 @@ export function MonitorClassReportTab({
           className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#102744] to-[#0C9BA6] hover:opacity-95 disabled:opacity-60 text-white text-sm font-bold shadow-xs flex items-center gap-2"
         >
           <Send className="w-4 h-4" />
-          <span>{isSubmitting ? 'Đang gửi báo cáo...' : 'Gửi Báo cáo tình hình lớp cho GVCN'}</span>
+          <span>{isSubmitting ? 'Đang gửi báo cáo...' : previewMode ? 'Gửi thử (không ghi dữ liệu)' : 'Gửi Báo cáo tình hình lớp cho GVCN'}</span>
         </button>
       </div>
     </form>
@@ -1039,7 +1096,7 @@ export function MonitorSentTicketsTab({
   const [revisionError, setRevisionError] = useState('');
 
   const myTickets = useMemo(() => {
-    const own = tickets.filter((t) => t.submittedByUid === currentUserUid);
+    const own = tickets.filter((t) => Boolean(currentUserUid) && t.submittedByUid === currentUserUid && t.submittedByRole === 'lop_truong' && ['diem_danh', 'ne_nep'].includes(t.type));
     if (statusFilter === 'all') return own;
     return own.filter((t) => t.status === statusFilter);
   }, [tickets, currentUserUid, statusFilter]);
@@ -1348,6 +1405,464 @@ export function MonitorAccountTab({
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. BÁO CÁO CỦA CÁC TỔ TRƯỞNG (LỚP TRƯỞNG)
+// ============================================================================
+interface MonitorTeamReportsTabProps {
+  tickets: TicketRecord[];
+  classConfig: ClassConfig;
+  students: StudentRecord[];
+}
+
+export function MonitorTeamReportsTab({ tickets, classConfig, students }: MonitorTeamReportsTabProps) {
+  const [filterDate, setFilterDate] = useState(getTodayIso);
+  const [filterTeam, setFilterTeam] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
+
+  const teamTickets = useMemo(() => {
+    return tickets.filter(t => {
+      const isTeamReport = t.submittedByRole && t.submittedByRole.startsWith('to_truong_');
+      if (!isTeamReport) return false;
+      const matchDate = !filterDate || t.date === filterDate;
+      const matchTeam = filterTeam === 'all' || (
+        t.submittedByRole === `to_truong_${filterTeam}` ||
+        String(t.description).includes(`Tổ ${filterTeam}`)
+      );
+      const matchStatus = filterStatus === 'all' || t.status === filterStatus;
+      return matchDate && matchTeam && matchStatus;
+    });
+  }, [tickets, filterDate, filterTeam, filterStatus]);
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#102744]">Báo cáo chi tiết của 4 Tổ trưởng – Lớp {classConfig.className}</h2>
+            <p className="text-xs text-slate-600 mt-0.5">Theo dõi toàn bộ báo cáo chuyên cần và nề nếp do 4 Tổ trưởng gửi lên để đối chiếu và xác minh bổ sung.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium"/>
+            <select value={filterTeam} onChange={e => setFilterTeam(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả 4 Tổ</option>
+              <option value="1">Tổ 1</option>
+              <option value="2">Tổ 2</option>
+              <option value="3">Tổ 3</option>
+              <option value="4">Tổ 4</option>
+            </select>
+            <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả trạng thái</option>
+              <option value="pending">Chờ GVCN duyệt</option>
+              <option value="approved">Đã duyệt</option>
+              <option value="needs_revision">Cần sửa</option>
+              <option value="rejected">Từ chối</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map(num => {
+            const list = teamTickets.filter(t => t.submittedByRole === `to_truong_${num}` || String(t.description).includes(`Tổ ${num}`));
+            const teamSize = students.filter(s => Number(s.team) === num).length;
+            return (
+              <div key={num} className={`rounded-2xl border p-4 space-y-3 ${list.length > 0 ? 'bg-teal-50/40 border-teal-200' : 'bg-slate-50 border-slate-200'}`}>
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-sm text-[#102744]">Tổ {num} <span className="text-xs font-normal text-slate-500">({teamSize} HS)</span></div>
+                  <span className={`px-2.5 py-0.5 rounded-lg text-xs font-bold border ${list.length > 0 ? 'bg-teal-100 text-teal-800 border-teal-200' : 'bg-slate-200 text-slate-600 border-slate-300'}`}>
+                    {list.length > 0 ? `${list.length} phiếu` : 'Chưa có báo cáo'}
+                  </span>
+                </div>
+                {list.length === 0 ? (
+                  <p className="text-xs text-slate-500 italic">Chưa phát sinh báo cáo trong ngày {filterDate || 'này'}.</p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {list.map(t => {
+                      const st = formatTicketStatus(t.status);
+                      return (
+                        <div key={t.id} className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs space-y-1 shadow-2xs">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-[#102744] truncate">{t.category}</span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${st.badgeClass}`}>{st.label}</span>
+                          </div>
+                          <p className="text-slate-600 line-clamp-3 leading-relaxed">{t.description}</p>
+                          <div className="text-[11px] text-slate-400">Gửi bởi: {t.submittedByTitle}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 4. THI ĐUA LINH HOẠT 360 (LỚP TRƯỞNG)
+// ============================================================================
+interface MonitorFlexibleEmulationTabProps {
+  flexibleRecords: FlexibleEmulationRecord[];
+  flexibleConfig: FlexibleEmulationConfig;
+  students: StudentRecord[];
+  classConfig: ClassConfig;
+}
+
+export function MonitorFlexibleEmulationTab({ flexibleRecords, flexibleConfig, students, classConfig }: MonitorFlexibleEmulationTabProps) {
+  const [selectedTeam, setSelectedTeam] = useState('all');
+  const [selectedWeek, setSelectedWeek] = useState('all');
+  const [selectedStatus, setSelectedStatus] = useState('all');
+
+  const availableWeeks = useMemo(() => {
+    const set = new Set<string>();
+    flexibleRecords.forEach(r => {
+      if (r.weekLabel) set.add(r.weekLabel);
+    });
+    return Array.from(set).sort();
+  }, [flexibleRecords]);
+
+  const filteredRecords = useMemo(() => {
+    return flexibleRecords.filter(r => {
+      const matchTeam = selectedTeam === 'all' || String(r.teamId) === selectedTeam;
+      const matchWeek = selectedWeek === 'all' || r.weekLabel === selectedWeek;
+      const matchStatus = selectedStatus === 'all' || r.status === selectedStatus;
+      return matchTeam && matchWeek && matchStatus;
+    });
+  }, [flexibleRecords, selectedTeam, selectedWeek, selectedStatus]);
+
+  const totalPoints = useMemo(() => {
+    return filteredRecords.reduce((acc, r) => {
+      if (r.status === 'approved') {
+        return acc + Number(r.approvedPoint || 0);
+      }
+      return acc;
+    }, 0);
+  }, [filteredRecords]);
+
+  const approvedCount = useMemo(() => {
+    return filteredRecords.filter(r => r.status === 'approved').length;
+  }, [filteredRecords]);
+
+  const pendingCount = useMemo(() => {
+    return filteredRecords.filter(r => r.status === 'pending').length;
+  }, [filteredRecords]);
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#102744]">Theo dõi Thi đua linh hoạt 360 – Lớp {classConfig.className}</h2>
+            <p className="text-xs text-slate-600 mt-0.5">Chế độ đọc dữ liệu thi đua linh hoạt toàn lớp để Lớp trưởng theo dõi tình hình nề nếp (Chỉ tính điểm các phiếu đã được GVCN phê duyệt).</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select value={selectedWeek} onChange={e => setSelectedWeek(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả các tuần</option>
+              {availableWeeks.map(w => (
+                <option key={w} value={w}>{w}</option>
+              ))}
+            </select>
+            <select value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả 4 Tổ</option>
+              <option value="1">Tổ 1</option>
+              <option value="2">Tổ 2</option>
+              <option value="3">Tổ 3</option>
+              <option value="4">Tổ 4</option>
+            </select>
+            <select value={selectedStatus} onChange={e => setSelectedStatus(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả trạng thái</option>
+              <option value="approved">Đã duyệt (tính điểm)</option>
+              <option value="pending">Chờ GVCN duyệt</option>
+              <option value="needs_revision">Cần sửa</option>
+              <option value="rejected">Từ chối / Hủy</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 rounded-xl border bg-slate-50">
+            <div>Tổng bản ghi lọc</div>
+            <strong className="text-lg text-[#102744]">{filteredRecords.length}</strong>
+          </div>
+          <div className="p-3 rounded-xl border bg-teal-50 border-teal-200 text-teal-900">
+            <div>Điểm điều chỉnh chính thức</div>
+            <strong className="text-lg font-mono">{formatFlexiblePoint ? formatFlexiblePoint(totalPoints) : totalPoints}đ</strong>
+            <div className="text-[10px] text-teal-700 mt-0.5">({approvedCount} phiếu đã duyệt, bỏ qua phiếu chưa duyệt)</div>
+          </div>
+          <div className="p-3 rounded-xl border bg-amber-50 border-amber-200 text-amber-900">
+            <div>Phiếu chờ duyệt</div>
+            <strong className="text-lg font-mono">{pendingCount}</strong>
+          </div>
+          <div className="p-3 rounded-xl border bg-slate-50">
+            <div>Phương pháp thi đua</div>
+            <strong className="text-sm font-bold text-[#102744]">{flexibleConfig.emulationMethod === 'flexible_points' ? 'Thi đua linh hoạt 360' : 'Hệ thống A/B/C'}</strong>
+          </div>
+        </div>
+
+        {filteredRecords.length === 0 ? (
+          <div className="text-xs text-slate-500 py-12 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-1">
+            <p className="font-bold text-slate-700">Chưa có bản ghi Thi đua linh hoạt 360 nào khớp với bộ lọc hiện tại.</p>
+            <p className="text-[11px] text-slate-400">Vui lòng chọn lại tuần, tổ hoặc trạng thái khác ở phía trên.</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+            <table className="w-full text-left text-xs sm:text-sm">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-xs uppercase">
+                  <th className="py-3 px-3">Tuần & Ngày</th>
+                  <th className="py-3 px-3">Học sinh / Tổ</th>
+                  <th className="py-3 px-3">Loại sự việc / Hạng mục</th>
+                  <th className="py-3 px-3">Điểm đề xuất / Duyệt</th>
+                  <th className="py-3 px-3">Trạng thái</th>
+                  <th className="py-3 px-3">Người ghi nhận</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {filteredRecords.map(r => {
+                  const meta = getFlexibleStatusMeta ? getFlexibleStatusMeta(r.status) : { label: r.status, badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' };
+                  return (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-[#102744]">{r.weekLabel}</div>
+                        <div className="text-[11px] text-slate-400">{r.eventDate}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-[#102744]">{r.studentName}</div>
+                        <div className="text-[11px] text-slate-500">Tổ {r.teamId} • {r.studentCode}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-semibold text-slate-800">{r.categoryName || r.eventType}</div>
+                        <p className="text-slate-600 mt-0.5 line-clamp-2">{r.originalContent || r.classificationNote}</p>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-mono font-bold text-[#0C9BA6]">
+                          Đề xuất: {formatFlexiblePoint ? formatFlexiblePoint(r.configuredPoint) : r.configuredPoint}đ
+                        </div>
+                        <div className="font-mono font-bold text-emerald-700">
+                          Duyệt: {r.status === 'approved' ? (formatFlexiblePoint ? formatFlexiblePoint(r.approvedPoint) : r.approvedPoint) + 'đ' : 'Chưa tính'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-block ${meta.badgeClass}`}>
+                          {meta.label}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-500 text-[11px]">
+                        {r.submittedBy || 'Tổ trưởng'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. XÁC MINH THÔNG TIN (LỚP TRƯỞNG)
+// ============================================================================
+interface MonitorVerifyTabProps {
+  tickets: TicketRecord[];
+  students: StudentRecord[];
+  classConfig: ClassConfig;
+  onProposeVerification: (ticketId: string, verificationData: { status: 'cp' | 'kp' | 'pending'; note: string }) => Promise<void>;
+}
+
+export function MonitorVerifyTab({ tickets, students, classConfig, onProposeVerification }: MonitorVerifyTabProps) {
+  const [filterWeek, setFilterWeek] = useState('all');
+  const [filterTeam, setFilterTeam] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [verifyStatus, setVerifyStatus] = useState<'cp' | 'kp' | 'pending'>('pending');
+  const [verifyNote, setVerifyNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const availableWeeks = useMemo(() => {
+    const set = new Set<string>();
+    tickets.forEach(t => {
+      if (t.weekLabel) set.add(t.weekLabel);
+    });
+    return Array.from(set).sort();
+  }, [tickets]);
+
+  const verifyTickets = useMemo(() => {
+    return tickets.filter(t => {
+      const isAttendanceOrReport = t.type === 'diem_danh' || t.category.toLowerCase().includes('điểm danh') || t.description.toLowerCase().includes('vắng');
+      if (!isAttendanceOrReport) return false;
+      const matchWeek = filterWeek === 'all' || t.weekLabel === filterWeek;
+      const matchTeam = filterTeam === 'all' || (t.submittedByRole === `to_truong_${filterTeam}` || t.description.includes(`Tổ ${filterTeam}`));
+      const matchStatus = filterStatus === 'all' || (
+        filterStatus === 'unverified' ? (!t.verificationProposal || t.verificationProposal.status === 'pending') :
+        t.verificationProposal?.status === filterStatus
+      );
+      return matchWeek && matchTeam && matchStatus;
+    });
+  }, [tickets, filterWeek, filterTeam, filterStatus]);
+
+  const handleSendProposal = async (ticketId: string) => {
+    if (!verifyNote.trim()) {
+      alert('Vui lòng nhập ghi chú hoặc căn cứ xác minh.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onProposeVerification(ticketId, { status: verifyStatus, note: verifyNote.trim() });
+      setVerifyNote('');
+      setSelectedTicketId(null);
+    } catch (e: any) {
+      alert(e?.message || 'Có lỗi khi gửi đề xuất.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#102744]">Xác minh thông tin chuyên cần – Lớp {classConfig.className}</h2>
+            <p className="text-xs text-slate-600 mt-0.5">Đối chiếu học sinh vắng, phiếu điểm danh chưa đầy đủ và đề xuất xác minh CP / KP gửi GVCN (Không tự sửa phiếu Tổ trưởng, không tự duyệt chính thức).</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select value={filterWeek} onChange={e => setFilterWeek(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả các tuần</option>
+              {availableWeeks.map(w => (
+                <option key={w} value={w}>{w}</option>
+              ))}
+            </select>
+            <select value={filterTeam} onChange={e => setFilterTeam(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả 4 Tổ</option>
+              <option value="1">Tổ 1</option>
+              <option value="2">Tổ 2</option>
+              <option value="3">Tổ 3</option>
+              <option value="4">Tổ 4</option>
+            </select>
+            <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} className="border rounded-xl px-3 py-1.5 bg-white font-medium">
+              <option value="all">Tất cả trạng thái xác minh</option>
+              <option value="unverified">Chưa xác minh / Chờ xác minh</option>
+              <option value="cp">Đề xuất Vắng có phép (CP)</option>
+              <option value="kp">Đề xuất Vắng không phép (KP)</option>
+            </select>
+          </div>
+        </div>
+
+        {verifyTickets.length === 0 ? (
+          <div className="text-xs text-slate-500 py-12 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-1">
+            <p className="font-bold text-slate-700">Không có phiếu điểm danh nào cần xác minh trong phạm vi lọc.</p>
+            <p className="text-[11px] text-slate-400">Tất cả báo cáo vắng đã được xử lý hoặc chưa phát sinh.</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {verifyTickets.map(t => {
+              const st = formatTicketStatus(t.status);
+              const proposal = t.verificationProposal;
+              const isSelected = selectedTicketId === t.id;
+              return (
+                <div key={t.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 shadow-2xs text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-[#102744]">{t.category}</span>
+                      <span className="text-slate-400">•</span>
+                      <span className="text-slate-500 font-medium">{t.weekLabel} ({t.date})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2.5 py-1 rounded-lg font-bold border ${st.badgeClass}`}>{st.label}</span>
+                      {proposal ? (
+                        <span className={`px-2.5 py-1 rounded-lg font-bold border ${proposal.status === 'cp' ? 'bg-teal-100 text-teal-800 border-teal-200' : proposal.status === 'kp' ? 'bg-rose-100 text-rose-800 border-rose-200' : 'bg-amber-100 text-amber-800 border-amber-200'}`}>
+                          Đề xuất: {proposal.status === 'cp' ? 'Có phép (CP)' : proposal.status === 'kp' ? 'Không phép (KP)' : 'Chờ xác minh'}
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg font-bold border bg-slate-100 text-slate-700 border-slate-200">
+                          Chưa có đề xuất
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-slate-700 leading-relaxed bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">{t.description}</p>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 text-[11px]">
+                    <div>Gửi bởi: <strong className="text-slate-700">{t.submittedByTitle}</strong></div>
+                    {proposal && (
+                      <div className="text-teal-800 font-medium">
+                        Lớp trưởng đề xuất: {proposal.note} ({proposal.proposedByTitle})
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                    {!isSelected ? (
+                      <button
+                        type="button"
+                        onClick={() => { setSelectedTicketId(t.id); setVerifyStatus(proposal?.status || 'cp'); setVerifyNote(proposal?.note || ''); }}
+                        className="px-3.5 py-1.5 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white font-bold inline-flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>{proposal ? 'Sửa đề xuất xác minh' : 'Lập đề xuất xác minh CP / KP'}</span>
+                      </button>
+                    ) : (
+                      <div className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-3 mt-2">
+                        <div className="font-bold text-[#102744]">Đề xuất xác minh chuyên cần cho phiếu này:</div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 font-medium cursor-pointer">
+                            <input type="radio" name={`v_${t.id}`} checked={verifyStatus === 'cp'} onChange={() => setVerifyStatus('cp')} />
+                            <span className="text-teal-800 font-bold">Vắng có phép (CP - Không trừ điểm 360)</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 font-medium cursor-pointer">
+                            <input type="radio" name={`v_${t.id}`} checked={verifyStatus === 'kp'} onChange={() => setVerifyStatus('kp')} />
+                            <span className="text-rose-800 font-bold">Vắng không phép (KP)</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 font-medium cursor-pointer">
+                            <input type="radio" name={`v_${t.id}`} checked={verifyStatus === 'pending'} onChange={() => setVerifyStatus('pending')} />
+                            <span className="text-amber-800 font-bold">Tiếp tục chờ xác minh</span>
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={verifyNote}
+                          onChange={e => setVerifyNote(e.target.value)}
+                          placeholder="Nhập ghi chú hoặc căn cứ xác minh (VD: Phụ huynh gọi điện xin phép GVCN ngày...)..."
+                          className="w-full border rounded-xl px-3 py-2 bg-white text-xs font-medium"
+                          maxLength={300}
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTicketId(null)}
+                            className="px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => handleSendProposal(t.id)}
+                            className="px-4 py-1.5 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white font-bold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{submitting ? 'Đang gửi...' : 'Gửi đề xuất cho GVCN'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

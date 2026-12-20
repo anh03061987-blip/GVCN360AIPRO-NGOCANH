@@ -1,3 +1,6 @@
+import { TeamWeeklyPacketPanel } from './TeamWeeklyPacketPanel';
+import { groupPendingTeamWeeks } from '../../utils/leanWorkflow';
+import { isSuspectedDuplicate } from '../../utils/flexibleDuplicate';
 import React, { useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -40,7 +43,6 @@ import {
 import type {
   AttendanceRecord,
   ClassConfig,
-  EmulationMethod,
   FlexibleAuditLogRecord,
   FlexibleBonusCriterion,
   FlexibleEmulationAiAnalysisResponse,
@@ -58,13 +60,20 @@ import type {
 import {
   DEFAULT_NEUTRAL_CRITERIA,
   aggregateStudentFlexibleProfile,
+  aggregateFlexibleTeamPeriod,
   buildFlexibleSubmissionFingerprint,
+  buildFlexibleWeekCompletionKey,
+  hasFlexibleWeekCompletion,
+  type FlexibleWeekCompletion,
   buildWeekId,
   buildWeekLabel,
-  calculateFlexibleWeekStandings,
+  calculateHistoricalFlexibleStandings,
+  resolveHistoricalFlexibleWeek,
   checkAttendanceExcusedDuplication,
   classifySingleViolationText,
   formatFlexiblePoint,
+  formatWeeklyApprovedViolations,
+  showWeeklySpeakingColumn,
   getFlexibleEventTypeLabel,
   getFlexibleStatusMeta,
   isUnexcusedAbsenceRecord,
@@ -73,7 +82,14 @@ import {
   resolveBatchIdempotencyKey,
   scanLegacyExcusedAbsenceViolations,
   validateFlexibleConfig,
+  validateSpeakingEntry,
+  MAX_SPEAKING_TURNS_PER_SUBMISSION,
   validateFlexibleSubmissionPayload,
+  evaluateFlexibleRecordEligibility,
+  evaluateRoutineConfirmationEligibility,
+  normalizeParticipationConfig,
+  calculateParticipationScore,
+  resolveWeeklyParticipationConfig,
   type FlexibleSubmissionItemInput,
   type FlexibleSubmissionPayload,
 } from '../../utils/flexibleEmulation';
@@ -108,7 +124,6 @@ export interface FlexibleConfigTabProps {
   classConfig: ClassConfig;
   isTeacher: boolean;
   onSaveConfig: (nextConfig: FlexibleEmulationConfig, reason: string) => Promise<void>;
-  onSwitchMethod: (method: EmulationMethod) => Promise<void>;
   onConvertLegacyExcusedRecord: (record: FlexibleEmulationRecord, reason: string) => Promise<void>;
   onToast: (message: string, type?: 'success' | 'error') => void;
 }
@@ -121,7 +136,6 @@ export function FlexibleConfigTab({
   classConfig,
   isTeacher,
   onSaveConfig,
-  onSwitchMethod,
   onConvertLegacyExcusedRecord,
   onToast,
 }: FlexibleConfigTabProps) {
@@ -134,6 +148,9 @@ export function FlexibleConfigTab({
   }));
   const [saveReason, setSaveReason] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [confirmedMethodChange, setConfirmedMethodChange] = useState('');
+  const methodChangeKey = JSON.stringify([config.version, config.updatedAtMs, draft.emulationMethod, draft.effectiveFromWeek]);
+  React.useEffect(()=>{setConfirmedMethodChange('');}, [methodChangeKey]);
   const [newCommonName, setNewCommonName] = useState('');
   const [newCommonSynonyms, setNewCommonSynonyms] = useState('');
   const [newCommonPoints, setNewCommonPoints] = useState(config.commonViolationPoints || 10);
@@ -143,6 +160,9 @@ export function FlexibleConfigTab({
   const [newBonusName, setNewBonusName] = useState('');
   const [newBonusDesc, setNewBonusDesc] = useState('');
   const [convertingId, setConvertingId] = useState<string | null>(null);
+  const pConf = normalizeParticipationConfig(draft.participationConfig, draft.speakingPoints);
+  const [testPreviewTurns, setTestPreviewTurns] = useState<number>(1);
+  const testPreviewScore = calculateParticipationScore(testPreviewTurns, pConf);
 
   React.useEffect(() => {
     setDraft({
@@ -175,6 +195,10 @@ export function FlexibleConfigTab({
     const check = validateFlexibleConfig(draft);
     if (!check.valid) {
       onToast(check.errors[0] || 'Cấu hình chưa hợp lệ.', 'error');
+      return;
+    }
+    if (draft.emulationMethod !== config.emulationMethod && confirmedMethodChange !== methodChangeKey) {
+      onToast('Hãy xác nhận phương thức và tuần hiệu lực mới trước khi lưu.', 'error');
       return;
     }
     setIsSaving(true);
@@ -271,7 +295,7 @@ export function FlexibleConfigTab({
           <div>
             <h2 className="text-xl font-bold text-[#102744] flex items-center gap-2">
               <Settings className="w-5 h-5 text-[#0C9BA6]" />
-              <span>Cấu hình Phương thức & Quy chế Thi đua Linh hoạt 360</span>
+              <span>Cấu hình phương thức &amp; quy chế thi đua</span>
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
               Lớp <strong>{classConfig.className || 'Hiện tại'}</strong> ({classConfig.schoolYear || 'Năm học hiện tại'}) • Phiên bản quy chế hiện tại:{' '}
@@ -290,18 +314,18 @@ export function FlexibleConfigTab({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <button
             type="button"
-            disabled={!isTeacher}
-            onClick={() => void onSwitchMethod('abc')}
+            disabled={!isTeacher || isSaving}
+            onClick={() => setDraft(p => ({...p, emulationMethod: 'abc'}))}
             className={`text-left p-4 rounded-2xl border-2 transition-all ${
-              config.emulationMethod === 'abc'
+              draft.emulationMethod === 'abc'
                 ? 'border-[#102744] bg-slate-50 shadow-xs'
                 : 'border-slate-200 hover:border-slate-300 bg-white'
             } disabled:opacity-60`}
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-[#102744]">Phương thức 1: Thi đua xếp loại A, B, C</span>
-              {config.emulationMethod === 'abc' && (
-                <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">Đang chọn</span>
+              {draft.emulationMethod === 'abc' && (
+                <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
               )}
             </div>
             <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
@@ -311,18 +335,18 @@ export function FlexibleConfigTab({
 
           <button
             type="button"
-            disabled={!isTeacher}
-            onClick={() => void onSwitchMethod('flexible_points')}
+            disabled={!isTeacher || isSaving}
+            onClick={() => setDraft(p => ({...p, emulationMethod: 'flexible_points'}))}
             className={`text-left p-4 rounded-2xl border-2 transition-all ${
-              config.emulationMethod === 'flexible_points'
+              draft.emulationMethod === 'flexible_points'
                 ? 'border-[#0C9BA6] bg-teal-50/50 shadow-xs'
                 : 'border-slate-200 hover:border-teal-300 bg-white'
             } disabled:opacity-60`}
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-bold text-[#0C9BA6]">Phương thức 2: Thi đua tích lũy điểm linh hoạt 360</span>
-              {config.emulationMethod === 'flexible_points' && (
-                <span className="px-2 py-0.5 rounded bg-[#0C9BA6] text-white text-[11px] font-bold">Đang chọn</span>
+              {draft.emulationMethod === 'flexible_points' && (
+                <span className="px-2 py-0.5 rounded bg-[#0C9BA6] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
               )}
             </div>
             <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
@@ -333,6 +357,16 @@ export function FlexibleConfigTab({
         </div>
       </div>
 
+      {draft.emulationMethod !== config.emulationMethod && isTeacher && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-bold text-amber-900">Phương thức mới chưa lưu. Áp dụng từ:</span>
+          <select aria-label="Tuần hiệu lực phương thức mới" disabled={isSaving} value={draft.effectiveFromWeek} onChange={e=>setDraft(p=>({...p,effectiveFromWeek:parseWeekNumber(e.target.value)}))} className="rounded-lg border bg-white p-2">{ALL_WEEKS.map(w=><option key={w} value={w}>Tuần {w}</option>)}</select>
+          <label className="flex w-full items-start gap-2 text-xs text-amber-900"><input type="checkbox" checked={confirmedMethodChange === methodChangeKey} disabled={isSaving} onChange={e=>setConfirmedMethodChange(e.target.checked ? methodChangeKey : '')}/> Tôi đã kiểm tra tuần hiệu lực; quy chế xem trước các tuần chưa chốt có thể thay đổi.</label>
+          <button type="button" disabled={isSaving || confirmedMethodChange !== methodChangeKey} onClick={()=>void handleSave()} className="rounded-lg bg-[#006B55] text-white font-bold px-3 py-2 disabled:opacity-50">Lưu phương thức và quy chế</button>
+          <button type="button" disabled={isSaving} onClick={()=>setDraft(p=>({...p,emulationMethod:config.emulationMethod}))} className="rounded-lg border bg-white px-3 py-2">Hủy đổi phương thức</button>
+          <p className="w-full text-xs text-amber-900">Kiểm tra tuần hiệu lực trước khi lưu. Việc lưu tạo phiên bản mới; không xóa dữ liệu lịch sử. Các tham số 360 bên dưới vẫn được giữ để sử dụng khi cần.</p>
+        </div>
+      )}
       {/* Tham số cốt lõi */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <h3 className="font-bold text-base text-[#102744]">1. Thông số điểm & nguyên tắc tính điểm</h3>
@@ -368,18 +402,6 @@ export function FlexibleConfigTab({
                 }));
               }}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-amber-700"
-            />
-          </label>
-          <label className="space-y-1 text-xs font-semibold text-slate-700">
-            <span>Điểm cộng mỗi lượt phát biểu</span>
-            <input
-              type="number"
-              min={0}
-              max={1000}
-              disabled={!isTeacher}
-              value={draft.speakingPoints}
-              onChange={(e) => setDraft((p) => ({ ...p, speakingPoints: Number(e.target.value) || 0 }))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-emerald-700"
             />
           </label>
           <label className="space-y-1 text-xs font-semibold text-slate-700">
@@ -429,6 +451,243 @@ export function FlexibleConfigTab({
               ))}
             </select>
           </label>
+          <label className="space-y-1 text-xs font-semibold text-slate-700">
+            <span>Tuần kết thúc Học kỳ II / Năm học</span>
+            <select
+              disabled={!isTeacher}
+              value={draft.semester2EndWeek ?? 35}
+              onChange={(e) => setDraft((p) => ({ ...p, semester2EndWeek: Number(e.target.value) || 35 }))}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold bg-white"
+            >
+              {Array.from({ length: 15 }, (_, i) => i + 21).map((w) => (
+                <option key={w} value={w}>
+                  Tuần {w}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="text-xs text-slate-500 italic pt-1">
+          Tóm tắt khung thời gian: Học kỳ I (Tuần 1 – Tuần {draft.semester1EndWeek}) • Học kỳ II (Tuần {draft.semester1EndWeek + 1} – Tuần {draft.semester2EndWeek ?? 35}) • Cả năm (Tuần 1 – Tuần {draft.semester2EndWeek ?? 35}).
+        </p>
+
+        {/* Cấu hình tính điểm phát biểu linh hoạt (ZIP141C) */}
+        <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-bold text-base text-[#102744] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#0C9BA6]" />
+                <span>Cấu hình tính điểm phát biểu linh hoạt (Theo lớp &amp; theo tuần)</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-1">
+                Tùy chỉnh linh hoạt số điểm/lượt, giới hạn trần, mức tối thiểu và hình thức trừ điểm nếu phát biểu thiếu.
+              </p>
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 self-start">
+              <input
+                type="checkbox"
+                disabled={!isTeacher}
+                checked={pConf.enabled}
+                onChange={(e) => setDraft(p => ({
+                  ...p,
+                  participationConfig: { ...pConf, enabled: e.target.checked }
+                }))}
+                className="w-4 h-4 accent-emerald-600"
+              />
+              <span className="text-xs font-bold text-emerald-900">
+                {pConf.enabled ? 'Đang bật tính điểm phát biểu' : 'Đã tắt tính điểm phát biểu'}
+              </span>
+            </label>
+          </div>
+
+          {/* Preset 1-touch */}
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <span className="text-xs font-bold text-slate-700">Mô hình cài đặt nhanh (Preset 1 chạm):</span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <button
+                type="button"
+                disabled={!isTeacher}
+                onClick={() => setDraft(p => ({
+                  ...p,
+                  participationConfig: { ...pConf, enabled: false, minTurnsPerWeek: 0, shortfallPenaltyMode: 'none' }
+                }))}
+                className="p-2.5 rounded-xl border text-left text-xs bg-slate-50 hover:bg-slate-100 border-slate-200 disabled:opacity-50"
+              >
+                <div className="font-bold text-slate-800">Không tính phát biểu</div>
+                <div className="text-[11px] text-slate-500">Tắt cộng/trừ điểm phát biểu</div>
+              </button>
+              <button
+                type="button"
+                disabled={!isTeacher}
+                onClick={() => setDraft(p => ({
+                  ...p,
+                  participationConfig: { ...pConf, enabled: true, maxTurnsMode: 'unlimited', minTurnsPerWeek: 0, shortfallPenaltyMode: 'none' }
+                }))}
+                className="p-2.5 rounded-xl border text-left text-xs bg-emerald-50/50 hover:bg-emerald-50 border-emerald-200 disabled:opacity-50"
+              >
+                <div className="font-bold text-emerald-900">Cộng tự do, không giới hạn</div>
+                <div className="text-[11px] text-emerald-700">Không tối thiểu, không trần</div>
+              </button>
+              <button
+                type="button"
+                disabled={!isTeacher}
+                onClick={() => setDraft(p => ({
+                  ...p,
+                  participationConfig: { ...pConf, enabled: true, maxTurnsMode: 'unlimited', minTurnsPerWeek: 2, shortfallPenaltyMode: 'fixed', shortfallPenaltyPoints: 1 }
+                }))}
+                className="p-2.5 rounded-xl border text-left text-xs bg-teal-50/50 hover:bg-teal-50 border-teal-200 disabled:opacity-50"
+              >
+                <div className="font-bold text-teal-900">Có tối thiểu &amp; trừ nếu thiếu</div>
+                <div className="text-[11px] text-teal-700">Tối thiểu 2 lượt/tuần, trừ cố định</div>
+              </button>
+              <button
+                type="button"
+                disabled={!isTeacher}
+                onClick={() => setDraft(p => ({
+                  ...p,
+                  participationConfig: { ...pConf, enabled: true, maxTurnsMode: 'capped', maxTurnsPerWeek: 5, minTurnsPerWeek: 0, shortfallPenaltyMode: 'none' }
+                }))}
+                className="p-2.5 rounded-xl border text-left text-xs bg-sky-50/50 hover:bg-sky-50 border-sky-200 disabled:opacity-50"
+              >
+                <div className="font-bold text-sky-900">Giới hạn trần lượt/tuần</div>
+                <div className="text-[11px] text-sky-700">Tối đa tính điểm 5 lượt/tuần</div>
+              </button>
+            </div>
+          </div>
+
+          {pConf.enabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+              <label className="space-y-1 text-xs font-semibold text-slate-700">
+                <span>Điểm cộng mỗi lượt phát biểu</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  max={100}
+                  disabled={!isTeacher}
+                  value={pConf.pointsPerTurn}
+                  onChange={(e) => setDraft(p => ({
+                    ...p,
+                    participationConfig: { ...pConf, pointsPerTurn: Number(e.target.value) || 0 }
+                  }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-emerald-700"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs font-semibold text-slate-700">
+                <span>Chế độ giới hạn số lượt</span>
+                <select
+                  disabled={!isTeacher}
+                  value={pConf.maxTurnsMode}
+                  onChange={(e) => setDraft(p => ({
+                    ...p,
+                    participationConfig: { ...pConf, maxTurnsMode: e.target.value as 'unlimited' | 'capped' }
+                  }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold bg-white"
+                >
+                  <option value="unlimited">Không giới hạn số lượt</option>
+                  <option value="capped">Có trần tối đa mỗi tuần</option>
+                </select>
+              </label>
+
+              {pConf.maxTurnsMode === 'capped' && (
+                <label className="space-y-1 text-xs font-semibold text-slate-700">
+                  <span>Số lượt tối đa tính điểm / tuần</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    disabled={!isTeacher}
+                    value={pConf.maxTurnsPerWeek ?? 5}
+                    onChange={(e) => setDraft(p => ({
+                      ...p,
+                      participationConfig: { ...pConf, maxTurnsPerWeek: Number(e.target.value) || 5 }
+                    }))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-slate-800"
+                  />
+                </label>
+              )}
+
+              <label className="space-y-1 text-xs font-semibold text-slate-700">
+                <span>Số lượt tối thiểu yêu cầu / tuần</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  disabled={!isTeacher}
+                  value={pConf.minTurnsPerWeek}
+                  onChange={(e) => setDraft(p => ({
+                    ...p,
+                    participationConfig: { ...pConf, minTurnsPerWeek: Number(e.target.value) || 0 }
+                  }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-slate-800"
+                />
+              </label>
+
+              <label className="space-y-1 text-xs font-semibold text-slate-700">
+                <span>Xử lý khi phát biểu thiếu tối thiểu</span>
+                <select
+                  disabled={!isTeacher}
+                  value={pConf.shortfallPenaltyMode}
+                  onChange={(e) => setDraft(p => ({
+                    ...p,
+                    participationConfig: { ...pConf, shortfallPenaltyMode: e.target.value as any }
+                  }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold bg-white"
+                >
+                  <option value="none">Không trừ điểm (Chỉ nhắc nhở)</option>
+                  <option value="fixed">Trừ điểm cố định nếu thiếu</option>
+                  <option value="per_missing_turn">Trừ điểm theo mỗi lượt thiếu</option>
+                </select>
+              </label>
+
+              {pConf.shortfallPenaltyMode !== 'none' && (
+                <label className="space-y-1 text-xs font-semibold text-slate-700">
+                  <span>Mức điểm trừ (số dương)</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    max={50}
+                    disabled={!isTeacher}
+                    value={pConf.shortfallPenaltyPoints}
+                    onChange={(e) => setDraft(p => ({
+                      ...p,
+                      participationConfig: { ...pConf, shortfallPenaltyPoints: Number(e.target.value) || 0 }
+                    }))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-rose-700"
+                  />
+                </label>
+              )}
+            </div>
+          )}
+
+          {/* Live Preview Calculator */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#102744]">Mô phỏng tính thử trực tiếp (Live Preview):</span>
+              <div className="flex items-center gap-2 text-xs">
+                <span>Số lượt phát biểu thực tế của HS:</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={testPreviewTurns}
+                  onChange={(e) => setTestPreviewTurns(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-16 px-2 py-1 rounded-lg border bg-white font-bold text-center"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-slate-700 pt-1">
+              <span>Thực tính: <strong className="text-emerald-700">{testPreviewScore.countedTurns} lượt</strong></span>
+              <span>Điểm cộng: <strong className="text-emerald-800">+{testPreviewScore.bonusPoints}đ</strong></span>
+              {testPreviewScore.penaltyPoints > 0 && (
+                <span>Trừ thiếu {testPreviewScore.missingTurns} lượt: <strong className="text-rose-700">-{testPreviewScore.penaltyPoints}đ</strong></span>
+              )}
+              <span>Thực nhận net: <strong className="text-[#006B55]">{testPreviewScore.netPoints >= 0 ? `+${testPreviewScore.netPoints}` : testPreviewScore.netPoints}đ</strong></span>
+              <span className="text-slate-500 italic">({testPreviewScore.summaryLabel})</span>
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
@@ -958,49 +1217,97 @@ export function FlexibleConfigTab({
 export interface FlexibleTeamEntryTabProps {
   students: StudentRecord[];
   config: FlexibleEmulationConfig;
+  verifiedHistory?: FlexibleEmulationConfig[];
   records: FlexibleEmulationRecord[];
   attendanceRecords: AttendanceRecord[];
   classConfig: ClassConfig;
   ownerUid: string;
   workspaceId: string;
   isTeacher: boolean;
+  isTeacherActing?: boolean;
+  previewMode?: boolean;
   assignedTeam: number | null;
   currentWeekNumber: number;
   onCancelOwnRecord?: (record: FlexibleEmulationRecord) => Promise<void>;
+  isWeekLocked?: (weekNumber: number) => boolean;
   onToast: (message: string, type?: 'success' | 'error') => void;
 }
 
 export function FlexibleTeamEntryTab({
   students,
-  config,
+  config: currentConfig,
+  verifiedHistory,
   records,
   attendanceRecords,
   classConfig,
   ownerUid,
   workspaceId,
   isTeacher,
+  isTeacherActing = false,
+  previewMode = false,
   assignedTeam,
   currentWeekNumber,
   onCancelOwnRecord,
+  isWeekLocked,
   onToast,
 }: FlexibleTeamEntryTabProps) {
+  if (!isTeacher && (!assignedTeam || assignedTeam < 1 || assignedTeam > 4)) {
+    return (
+      <div className="rounded-2xl bg-rose-50 border border-rose-200 p-8 text-center space-y-3">
+        <h3 className="text-base font-bold text-rose-900">Lỗi phân quyền tổ phụ trách (BUG-TD-001)</h3>
+        <p className="text-xs text-rose-700">
+          Tài khoản cán bộ lớp hiện chưa được gán tổ phụ trách hợp lệ (assignedTeam = {String(assignedTeam)}). Hệ thống đã chặn quyền truy cập để bảo đảm an toàn dữ liệu. Vui lòng liên hệ GVCN kiểm tra lại tài khoản.
+        </p>
+      </div>
+    );
+  }
+
   const [selectedTeam, setSelectedTeam] = useState<number>(assignedTeam && assignedTeam > 0 ? assignedTeam : 1);
+
+  React.useEffect(() => {
+    if (assignedTeam && assignedTeam > 0) {
+      setSelectedTeam(assignedTeam);
+    }
+  }, [assignedTeam]);
+
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [weekNumber, setWeekNumber] = useState<number>(currentWeekNumber || 1);
+  const weekRule = useMemo(() => resolveHistoricalFlexibleWeek(verifiedHistory, weekNumber,
+    {ownerUid, workspaceId, academicYearId: classConfig.schoolYear}), [verifiedHistory, weekNumber, ownerUid, workspaceId, classConfig.schoolYear]);
+  // Current config is only a rendering fallback for hidden controls, never a submission rule.
+  const config = weekRule.config || currentConfig;
+  const [classifiedRule, setClassifiedRule] = useState<FlexibleEmulationConfig | null>(null);
+  const [classifiedWeek, setClassifiedWeek] = useState<number | null>(null);
+
   const [eventDate, setEventDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [subjectOrPeriod, setSubjectOrPeriod] = useState<string>('');
   const [rawViolationText, setRawViolationText] = useState<string>('');
   const [previewRows, setPreviewRows] = useState<ParsedViolationPreviewItem[]>([]);
   const [speakingTurns, setSpeakingTurns] = useState<number>(0);
   const [speakingNote, setSpeakingNote] = useState<string>('');
+  const speakingEntry = validateSpeakingEntry(config.speakingPoints, speakingTurns);
+  React.useEffect(() => {
+    if (weekRule.config && config.speakingPoints === 0) { setSpeakingTurns(0); setSpeakingNote(''); }
+  }, [weekRule.config, config.speakingPoints]);
   const [bonusCategoryId, setBonusCategoryId] = useState<string>('');
   const [bonusDescription, setBonusDescription] = useState<string>('');
   const [generalNote, setGeneralNote] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitErrorMsg, setSubmitErrorMsg] = useState<string | null>(null);
+  const submissionBusyRef = React.useRef(false);
   const pendingIdempotencyRef = React.useRef<{ fingerprint: string; key: string } | null>(null);
 
   const effectiveTeam = !isTeacher && assignedTeam && assignedTeam > 0 ? assignedTeam : selectedTeam;
+  const [packetEntry,setPacketEntry]=useState<{key:string;allowed:boolean}>({key:'',allowed:false});
+  const handlePacketEntryState=React.useCallback((key:string,allowed:boolean)=>setPacketEntry(p=>p.key===key&&p.allowed===allowed?p:{key,allowed}),[]);
+  const packetScopeKey=`${ownerUid}/${workspaceId}/${classConfig.schoolYear}/${weekNumber}/leader/${effectiveTeam}`;
+  const maySaveDetail=isTeacher||isTeacherActing||previewMode||(packetEntry.key===packetScopeKey&&packetEntry.allowed);
+  const [entryMode, setEntryMode] = useState<'table' | 'single'>('table');
+  const [batchRows, setBatchRows] = useState<Record<string, { violationText: string; speakingTurns: number; bonusText: string }>>({});
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<string>('');
+  const [batchRowErrors, setBatchRowErrors] = useState<Record<string, string>>({});
+
 
   const teamStudents = useMemo(
     () =>
@@ -1056,9 +1363,11 @@ export function FlexibleTeamEntryTab({
   );
 
   React.useEffect(() => {
-    const parsed = parseAndClassifyViolationText(rawViolationText, config);
+    const parsed = weekRule.config ? parseAndClassifyViolationText(rawViolationText, weekRule.config) : [];
     setPreviewRows(enrichWithAttendanceCheck(parsed));
-  }, [rawViolationText, config, enrichWithAttendanceCheck]);
+    setClassifiedRule(weekRule.config);
+    setClassifiedWeek(weekNumber);
+  }, [rawViolationText, weekRule.config, weekNumber, enrichWithAttendanceCheck]);
 
   const handleRowEventTypeChange = (tempId: string, nextType: 'common_violation' | 'special_violation' | 'excused_absence') => {
     setPreviewRows((prev) =>
@@ -1078,15 +1387,15 @@ export function FlexibleTeamEntryTab({
             };
           }
           if (nextType === 'special_violation') {
-            const firstSp = config.specialViolations.find((s) => s.active) || config.specialViolations[0];
+            const firstSp = config.specialViolations.find((s) => s.active);
             return {
               ...row,
               eventType: 'special_violation',
               severity: 'special',
               categoryId: firstSp?.id || 'sp_custom',
               categoryName: firstSp?.name || 'Vi phạm đặc biệt',
-              configuredPoint: Number(firstSp?.points) || 50,
-              needsConfirmation: false,
+              configuredPoint: firstSp?.points ?? 0,
+              needsConfirmation: !firstSp,
               classificationNote: 'Chuyển nhóm Vi phạm đặc biệt (chờ GVCN xác minh).',
             };
           }
@@ -1096,7 +1405,7 @@ export function FlexibleTeamEntryTab({
             severity: 'normal',
             categoryId: row.categoryId === 'EXCUSED_ABSENCE' ? 'cv_unexcused_absence' : row.categoryId,
             categoryName: row.categoryId === 'EXCUSED_ABSENCE' ? 'Vắng không phép' : row.categoryName,
-            configuredPoint: Number(config.commonViolationPoints) || 10,
+            configuredPoint: config.commonViolationPoints,
             needsConfirmation: false,
             classificationNote: 'Chuyển nhóm Vi phạm thông thường.',
           };
@@ -1123,7 +1432,13 @@ export function FlexibleTeamEntryTab({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submissionBusyRef.current) return;
+    if (!maySaveDetail) { onToast("Phiếu tuần đang khóa hoặc chưa xác minh máy chủ. Nếu cần bổ sung, đề nghị GVCN trả lại phiếu.", "error"); return; }
     setSubmitErrorMsg(null);
+    if (!weekRule.config || classifiedRule !== weekRule.config || classifiedWeek !== weekNumber) {
+      const msg = weekRule.error || 'Quy chế vừa thay đổi, vui lòng kiểm tra lại nội dung trước khi gửi.';
+      setSubmitErrorMsg(msg); onToast(msg, 'error'); return;
+    }
 
     if (!activeStudent) {
       const msg = 'Vui lòng chọn học sinh thuộc tổ cần ghi nhận trước khi gửi.';
@@ -1133,7 +1448,7 @@ export function FlexibleTeamEntryTab({
     }
 
     const submitItems: FlexibleSubmissionItemInput[] = [];
-    const sourceTag = isTeacher ? 'teacher_entry' : 'team_leader_entry';
+    const sourceTag = (isTeacher || isTeacherActing) ? 'teacher_entry' : 'team_leader_entry';
     let skippedDuplicateExcusedCount = 0;
 
     for (const row of previewRows) {
@@ -1163,7 +1478,11 @@ export function FlexibleTeamEntryTab({
       });
     }
 
-    if (speakingTurns > 0) {
+    if (!speakingEntry.valid) {
+      const msg = 'Điểm phát biểu hoặc số lượt không hợp lệ. Nhập số nguyên từ 0 đến ' + MAX_SPEAKING_TURNS_PER_SUBMISSION + ', không tự làm tròn.';
+      setSubmitErrorMsg(msg); onToast(msg, 'error'); return;
+    }
+    if (speakingEntry.quantity > 0) {
       submitItems.push({
         eventType: 'speaking',
         originalContent: speakingNote.trim()
@@ -1173,7 +1492,7 @@ export function FlexibleTeamEntryTab({
         categoryId: 'speaking_bonus',
         categoryName: 'Phát biểu xây dựng bài',
         severity: 'positive',
-        quantity: Math.max(1, Math.min(20, Math.floor(speakingTurns))),
+        quantity: speakingEntry.quantity,
         configuredPoint: Number(config.speakingPoints) || 0,
         needsConfirmation: false,
         classificationNote: `${speakingTurns} lượt × +${config.speakingPoints}đ = +${speakingTurns * config.speakingPoints}đ (chờ GVCN duyệt).`,
@@ -1232,7 +1551,7 @@ export function FlexibleTeamEntryTab({
       weekLabel: buildWeekLabel(resolvedWeekNumber),
       eventDate: String(eventDate || '').trim(),
       subjectOrPeriod: subjectOrPeriod.trim(),
-      configVersion: Math.max(1, Number(config.version) || 1),
+      configVersion: weekRule.config.version,
       items: submitItems,
     };
 
@@ -1259,6 +1578,11 @@ export function FlexibleTeamEntryTab({
       return;
     }
 
+    if (previewMode) {
+      onToast('GVCN xem trước: mô phỏng gửi phiếu, không ghi dữ liệu thật.');
+      return;
+    }
+    submissionBusyRef.current = true;
     setIsSubmitting(true);
     try {
       const res = await fetchAuthenticatedJson<{
@@ -1299,7 +1623,238 @@ export function FlexibleTeamEntryTab({
       setSubmitErrorMsg(errMsg);
       onToast(errMsg, 'error');
     } finally {
+      submissionBusyRef.current = false;
       setIsSubmitting(false);
+    }
+  };
+
+  const updateBatchRow = (
+    studentId: string,
+    patch: Partial<{ violationText: string; speakingTurns: number; bonusText: string }>
+  ) => {
+    setBatchRows((prev) => {
+      const cur = prev[studentId] || { violationText: '', speakingTurns: 0, bonusText: '' };
+      return { ...prev, [studentId]: { ...cur, ...patch } };
+    });
+    setBatchRowErrors((prev) => {
+      if (!prev[studentId]) return prev;
+      const next = { ...prev };
+      delete next[studentId];
+      return next;
+    });
+  };
+
+  const batchFilledCount = useMemo(
+    () =>
+      teamStudents.filter((st) => {
+        const row = batchRows[st.id];
+        return row && (row.violationText.trim().length > 0 || row.speakingTurns > 0 || row.bonusText.trim().length > 0);
+      }).length,
+    [teamStudents, batchRows]
+  );
+
+  const handleBatchSubmit = async () => {
+    if (batchSubmitting || isSubmitting) return;
+    if (!maySaveDetail) {
+      onToast('Phiếu tuần đang chờ duyệt hoặc chưa mở khóa. Chỉ bổ sung sau khi phiếu được trả lại.', 'error');
+      return;
+    }
+    if (!weekRule.config) {
+      onToast(weekRule.error || 'Chưa có quy chế hợp lệ cho tuần này.', 'error');
+      return;
+    }
+    const targetStudents = teamStudents.filter((st) => {
+      const row = batchRows[st.id];
+      return row && (row.violationText.trim().length > 0 || row.speakingTurns > 0 || row.bonusText.trim().length > 0);
+    });
+    if (targetStudents.length === 0) {
+      onToast('Vui lòng nhập ít nhất 1 mục (vi phạm, vắng có phép, phát biểu hoặc việc tốt) cho ít nhất 1 học sinh trong bảng.', 'error');
+      return;
+    }
+    if (previewMode) {
+      onToast(`Chế độ xem trước: mô phỏng lưu bảng cho ${targetStudents.length} học sinh (không ghi dữ liệu thật).`);
+      return;
+    }
+
+    setBatchSubmitting(true);
+    setBatchProgress(`Đang chuẩn bị lưu 0/${targetStudents.length} học sinh...`);
+    const sourceTagBatch = (isTeacher || isTeacherActing) ? 'teacher_entry' : 'team_leader_entry';
+    const resolvedWeekNumber = parseWeekNumber(weekNumber);
+    const activeRule = weekRule.config;
+    let savedStudents = 0;
+    let totalSavedItems = 0;
+    const newErrors: Record<string, string> = {};
+    const savedIds: string[] = [];
+
+    try {
+      for (let idx = 0; idx < targetStudents.length; idx++) {
+        const st = targetStudents[idx];
+        const row = batchRows[st.id] || { violationText: '', speakingTurns: 0, bonusText: '' };
+        setBatchProgress(`Đang lưu ${idx + 1}/${targetStudents.length}: ${st.fullName}...`);
+
+        const submitItems: FlexibleSubmissionItemInput[] = [];
+        if (row.violationText.trim()) {
+          const parsed = parseAndClassifyViolationText(row.violationText, activeRule);
+          for (const item of parsed) {
+            if (!item.originalContent.trim()) continue;
+            if (item.eventType === 'excused_absence') {
+              const dup = checkAttendanceExcusedDuplication({
+                studentId: st.id,
+                studentCode: st.code,
+                studentName: st.fullName,
+                eventDate,
+                subjectOrPeriod,
+                attendanceRecords,
+                existingFlexibleRecords: records,
+              });
+              if (dup.status === 'exact_duplicate') continue;
+              submitItems.push({
+                eventType: 'excused_absence',
+                originalContent: item.originalContent.trim(),
+                normalizedContent: item.normalizedContent,
+                categoryId: 'EXCUSED_ABSENCE',
+                categoryName: 'Vắng có phép',
+                severity: 'neutral',
+                quantity: 1,
+                configuredPoint: 0,
+                needsConfirmation: item.needsConfirmation,
+                classificationNote: dup.note ? `${item.classificationNote} | ${dup.note}` : item.classificationNote,
+                note: generalNote.trim(),
+                source: sourceTagBatch,
+                attendanceRefId: dup.attendanceRefId || '',
+                needsReconciliation: dup.status === 'needs_reconciliation',
+              });
+            } else {
+              submitItems.push({
+                eventType: item.eventType,
+                originalContent: item.originalContent.trim(),
+                normalizedContent: item.normalizedContent,
+                categoryId: item.categoryId,
+                categoryName: item.categoryName,
+                severity: item.severity,
+                quantity: 1,
+                configuredPoint: item.configuredPoint,
+                needsConfirmation: item.needsConfirmation,
+                classificationNote: item.classificationNote,
+                note: generalNote.trim(),
+                source: sourceTagBatch,
+                attendanceRefId: '',
+                needsReconciliation: false,
+              });
+            }
+          }
+        }
+
+        if (row.speakingTurns > 0) {
+          const spCheck = validateSpeakingEntry(activeRule.speakingPoints, row.speakingTurns);
+          if (!spCheck.valid) {
+            newErrors[st.id] = 'Số lượt phát biểu không hợp lệ.';
+            continue;
+          }
+          if (spCheck.quantity > 0) {
+            submitItems.push({
+              eventType: 'speaking',
+              originalContent: `Phát biểu xây dựng bài (${spCheck.quantity} lượt)`,
+              normalizedContent: `phat bieu xay dung bai ${spCheck.quantity} luot`,
+              categoryId: 'speaking_bonus',
+              categoryName: 'Phát biểu xây dựng bài',
+              severity: 'positive',
+              quantity: spCheck.quantity,
+              configuredPoint: Number(activeRule.speakingPoints) || 0,
+              needsConfirmation: false,
+              classificationNote: `${spCheck.quantity} lượt × +${activeRule.speakingPoints}đ = +${spCheck.quantity * activeRule.speakingPoints}đ (chờ GVCN duyệt).`,
+              note: generalNote.trim(),
+              source: sourceTagBatch,
+              attendanceRefId: '',
+              needsReconciliation: false,
+            });
+          }
+        }
+
+        if (row.bonusText.trim()) {
+          submitItems.push({
+            eventType: 'other_bonus',
+            originalContent: row.bonusText.trim(),
+            normalizedContent: row.bonusText.trim().toLowerCase(),
+            categoryId: 'bn_other',
+            categoryName: 'Đề xuất điểm cộng khác',
+            severity: 'positive',
+            quantity: 1,
+            configuredPoint: 0,
+            needsConfirmation: false,
+            classificationNote: 'Đề xuất việc làm tốt / điểm cộng khác — GVCN quyết định mức điểm cộng khi kiểm duyệt.',
+            note: generalNote.trim(),
+            source: sourceTagBatch,
+            attendanceRefId: '',
+            needsReconciliation: false,
+          });
+        }
+
+        if (submitItems.length === 0) {
+          savedIds.push(st.id);
+          continue;
+        }
+
+        const resolvedStudentId = String(st.id || st.code || '').trim();
+        const resolvedStudentCode = String(st.code || st.id || '').trim();
+        const draftPayload: Omit<FlexibleSubmissionPayload, 'idempotencyKey'> = {
+          ownerUid: String(ownerUid || '').trim(),
+          workspaceId: String(workspaceId || '').trim(),
+          classId: String(workspaceId || '').trim(),
+          academicYearId: String(classConfig.schoolYear || '').trim(),
+          studentId: resolvedStudentId,
+          studentCode: resolvedStudentCode,
+          studentName: String(st.fullName || '').trim(),
+          teamId: effectiveTeam,
+          weekId: buildWeekId(resolvedWeekNumber),
+          weekNumber: resolvedWeekNumber,
+          weekLabel: buildWeekLabel(resolvedWeekNumber),
+          eventDate: String(eventDate || '').trim(),
+          subjectOrPeriod: subjectOrPeriod.trim(),
+          configVersion: activeRule.version,
+          items: submitItems,
+        };
+        const fp = buildFlexibleSubmissionFingerprint(draftPayload);
+        const idemKey = `tbl_t${effectiveTeam}w${resolvedWeekNumber}_${resolvedStudentCode}_${fp.slice(0, 12)}_${Date.now().toString(36)}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 72);
+        const payload: FlexibleSubmissionPayload = { ...draftPayload, idempotencyKey: idemKey };
+        const validation = validateFlexibleSubmissionPayload(payload);
+        if (!validation.valid) {
+          newErrors[st.id] = validation.errorMessage;
+          continue;
+        }
+
+        const res = await fetchAuthenticatedJson<{ ok: boolean; createdIds?: string[]; error?: string }>(
+          '/api/flexible-emulation/submit',
+          { method: 'POST', body: payload }
+        );
+        if (!res.ok || !res.data?.ok) {
+          newErrors[st.id] = res.data?.error || res.error || 'Không gửi được lên máy chủ.';
+          continue;
+        }
+        savedStudents += 1;
+        totalSavedItems += res.data.createdIds?.length || submitItems.length;
+        savedIds.push(st.id);
+      }
+
+      if (savedIds.length > 0) {
+        setBatchRows((prev) => {
+          const next = { ...prev };
+          for (const sid of savedIds) delete next[sid];
+          return next;
+        });
+      }
+      setBatchRowErrors(newErrors);
+      const errCount = Object.keys(newErrors).length;
+      if (errCount === 0) {
+        onToast(`Đã lưu bảng Tổ ${effectiveTeam} (${savedStudents} học sinh, ${totalSavedItems} mục). Bạn có thể chuyển sang tab "2. Phiếu tổng hợp tuần" để gửi chốt tuần.`);
+      } else {
+        onToast(`Đã lưu ${savedStudents} học sinh; còn ${errCount} học sinh gặp lỗi (xem dòng báo đỏ trong bảng).`, 'error');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Lỗi kết nối khi lưu bảng tổ.', 'error');
+    } finally {
+      setBatchSubmitting(false);
+      setBatchProgress('');
     }
   };
 
@@ -1310,6 +1865,9 @@ export function FlexibleTeamEntryTab({
         .sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0)),
     [records, effectiveTeam, weekNumber]
   );
+
+  const [teamSubTab, setTeamSubTab] = useState<'details' | 'packets'>('details');
+  const [submittedPacketCount, setSubmittedPacketCount] = useState<number>(0);
 
   return (
     <div className="space-y-6">
@@ -1325,11 +1883,308 @@ export function FlexibleTeamEntryTab({
           </p>
         </div>
         <div className="text-xs bg-white/15 border border-white/20 rounded-xl px-3.5 py-2 shrink-0">
-          Điểm nền: <strong>{config.basePoints}đ</strong> • VP thường: <strong>-{config.commonViolationPoints}đ</strong> • Phát biểu:{' '}
-          <strong>+{config.speakingPoints}đ</strong> • Vắng CP: <strong>0đ</strong>
+          {weekRule.config ? <>Tuần {weekNumber} • v{config.version} • Điểm nền: <strong>{config.basePoints}đ</strong> • VP thường: <strong>-{config.commonViolationPoints}đ</strong> • Phát biểu:{' '}
+          <strong>{config.speakingPoints === 0 ? 'Không xét' : `+${config.speakingPoints}đ`}</strong> • Vắng CP: <strong>0đ</strong></> : <strong>Chưa có quy chế tuần hợp lệ</strong>}
         </div>
       </div>
 
+      {/* Subtabs as requested */}
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTeamSubTab('details')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              teamSubTab === 'details'
+                ? 'bg-[#102744] text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            1. Ghi nhận chi tiết
+          </button>
+          <button
+            type="button"
+            onClick={() => setTeamSubTab('packets')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              teamSubTab === 'packets'
+                ? 'bg-[#102744] text-white shadow-xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <span>2. Phiếu tổng hợp tuần (4 Tổ)</span>
+            <span className="px-2.5 py-0.5 rounded bg-teal-600 text-white text-[11px] font-extrabold">
+              Đã nộp: {submittedPacketCount}/4 tổ
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {teamSubTab === 'packets' ? (
+        <TeamWeeklyPacketPanel
+          ownerUid={ownerUid}
+          workspaceId={workspaceId}
+          academicYearId={classConfig.schoolYear}
+          role={isTeacher ? 'teacher' : 'leader'}
+          records={records}
+          weekNumber={weekNumber}
+          teamId={effectiveTeam}
+          preview={previewMode}
+          actingByTeacher={isTeacherActing}
+          isWeekLocked={isWeekLocked}
+          onEntryState={handlePacketEntryState}
+          busyEntry={isSubmitting}
+          ruleReady={!!weekRule.config}
+          onPacketsStatus={setSubmittedPacketCount}
+          onToast={onToast}
+        />
+      ) : (
+        <>
+      {isTeacherActing && !previewMode && (
+        <div className="rounded-xl bg-teal-50 border border-teal-200 p-3 text-sm font-semibold text-teal-900">
+          GVCN đang thao tác thay Tổ trưởng Tổ {effectiveTeam} — dữ liệu ghi nhận và phiếu tổng hợp tuần sẽ được lưu thật lên máy chủ.
+        </div>
+      )}
+      {previewMode && <div className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">GVCN xem trước Tổ trưởng — chỉ mô phỏng, không gửi hoặc hủy phiếu thật.</div>}
+      {!maySaveDetail && <p className="text-sm text-amber-800 bg-amber-50 rounded-xl p-3">Đang xác minh phiếu tuần hoặc phiếu đã gửi. Chỉ bổ sung chi tiết sau khi phiếu được trả lại.</p>}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setEntryMode('table')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all ${
+              entryMode === 'table'
+                ? 'bg-[#0C9BA6] text-white shadow-xs'
+                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Nhập theo Bảng cả Tổ (Nhanh)
+          </button>
+          <button
+            type="button"
+            onClick={() => setEntryMode('single')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all ${
+              entryMode === 'single'
+                ? 'bg-[#0C9BA6] text-white shadow-xs'
+                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Nhập lẻ từng học sinh (Chi tiết)
+          </button>
+        </div>
+        <span className="text-xs text-slate-500 px-2">
+          Sĩ số Tổ {effectiveTeam}: <strong>{teamStudents.length} HS</strong>
+        </span>
+      </div>
+
+      {entryMode === 'table' ? (
+        <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="space-y-1 text-xs font-semibold text-slate-700">
+              <span>Phạm vi Tổ</span>
+              <select
+                disabled={!isTeacher}
+                value={effectiveTeam}
+                onChange={(e) => {
+                  if (isTeacher) setSelectedTeam(Number(e.target.value) || 1);
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-[#102744] disabled:bg-slate-100"
+              >
+                {[1, 2, 3, 4].map((t) => (
+                  <option key={t} value={t}>Tổ {t}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-xs font-semibold text-slate-700">
+              <span>Tuần thi đua</span>
+              <select
+                value={weekNumber}
+                onChange={(e) => setWeekNumber(parseWeekNumber(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
+              >
+                {ALL_WEEKS.map((w) => (
+                  <option key={w} value={w}>Tuần {w}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-xs font-semibold text-slate-700">
+              <span>Ngày ghi nhận</span>
+              <input
+                type="date"
+                value={eventDate}
+                onChange={(e) => setEventDate(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </label>
+            <label className="space-y-1 text-xs font-semibold text-slate-700">
+              <span>Môn / Tiết / Buổi (tùy chọn)</span>
+              <input
+                type="text"
+                value={subjectOrPeriod}
+                onChange={(e) => setSubjectOrPeriod(e.target.value)}
+                placeholder="VD: Tổng hợp cả tuần..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </label>
+          </div>
+
+          {!weekRule.config ? (
+            <p className="text-xs text-rose-700" role="alert">{weekRule.error} Chưa thể gửi ghi nhận.</p>
+          ) : (
+            <>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
+                      <th className="py-2.5 px-2.5 w-10 text-center">STT</th>
+                      <th className="py-2.5 px-2.5 min-w-[160px]">Học sinh</th>
+                      <th className="py-2.5 px-2.5 min-w-[230px]">Vi phạm / Vắng có phép (ngăn cách dấu phẩy)</th>
+                      <th className="py-2.5 px-2.5 w-32 text-center">Phát biểu (lượt)</th>
+                      <th className="py-2.5 px-2.5 min-w-[170px]">Việc làm tốt / Ghi chú</th>
+                      <th className="py-2.5 px-2.5 w-24 text-right">Tạm tính</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {teamStudents.map((st, idx) => {
+                      const row = batchRows[st.id] || { violationText: '', speakingTurns: 0, bonusText: '' };
+                      const parsedItems = row.violationText.trim()
+                        ? parseAndClassifyViolationText(row.violationText, weekRule.config!)
+                        : [];
+                      const violationDelta = parsedItems.reduce(
+                        (sum, it) => sum + (it.eventType === 'excused_absence' ? 0 : it.configuredPoint),
+                        0
+                      );
+                      const speakDelta = config.speakingPoints > 0 ? row.speakingTurns * config.speakingPoints : 0;
+                      const netDelta = violationDelta + speakDelta;
+                      const rowErr = batchRowErrors[st.id];
+                      return (
+                        <tr key={st.id} className={rowErr ? 'bg-rose-50/70' : 'hover:bg-slate-50/70'}>
+                          <td className="py-2 px-2.5 text-center font-semibold text-slate-500">
+                            {st.rosterOrder ?? idx + 1}
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <div className="font-bold text-[#102744]">{st.fullName}</div>
+                            <div className="text-[11px] text-slate-400">{st.code}</div>
+                            {rowErr && <div className="text-[11px] text-rose-700 font-semibold mt-0.5">{rowErr}</div>}
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <input
+                              type="text"
+                              disabled={batchSubmitting}
+                              value={row.violationText}
+                              onChange={(e) => updateBatchRow(st.id, { violationText: e.target.value })}
+                              placeholder="VD: đi muộn, vắng có phép..."
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs focus:border-[#0C9BA6] focus:outline-none"
+                            />
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                disabled={batchSubmitting || config.speakingPoints === 0 || row.speakingTurns <= 0}
+                                onClick={() => updateBatchRow(st.id, { speakingTurns: Math.max(0, row.speakingTurns - 1) })}
+                                className="w-6 h-6 rounded border border-slate-300 bg-white font-bold text-slate-700 disabled:opacity-40"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min={0}
+                                max={MAX_SPEAKING_TURNS_PER_SUBMISSION}
+                                disabled={batchSubmitting || config.speakingPoints === 0}
+                                value={row.speakingTurns}
+                                onChange={(e) =>
+                                  updateBatchRow(st.id, {
+                                    speakingTurns: Math.max(0, Math.min(MAX_SPEAKING_TURNS_PER_SUBMISSION, Math.floor(Number(e.target.value) || 0))),
+                                  })
+                                }
+                                className="w-12 text-center py-1 rounded border border-slate-300 text-xs font-bold disabled:bg-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={batchSubmitting || config.speakingPoints === 0 || row.speakingTurns >= MAX_SPEAKING_TURNS_PER_SUBMISSION}
+                                onClick={() => updateBatchRow(st.id, { speakingTurns: Math.min(MAX_SPEAKING_TURNS_PER_SUBMISSION, row.speakingTurns + 1) })}
+                                className="w-6 h-6 rounded border border-slate-300 bg-white font-bold text-slate-700 disabled:opacity-40"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2 px-2.5">
+                            <input
+                              type="text"
+                              disabled={batchSubmitting}
+                              value={row.bonusText}
+                              onChange={(e) => updateBatchRow(st.id, { bonusText: e.target.value })}
+                              placeholder="Việc tốt (GVCN duyệt điểm)..."
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs focus:border-[#0C9BA6] focus:outline-none"
+                            />
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-extrabold">
+                            <span
+                              className={
+                                netDelta > 0
+                                  ? 'text-emerald-700'
+                                  : netDelta < 0
+                                    ? 'text-rose-700'
+                                    : 'text-slate-400'
+                              }
+                            >
+                              {netDelta === 0 ? '0đ' : formatFlexiblePoint(netDelta)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <input
+                  type="text"
+                  value={generalNote}
+                  onChange={(e) => setGeneralNote(e.target.value)}
+                  placeholder="Ghi chú chung của bảng tổ gửi GVCN (tùy chọn)..."
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={batchSubmitting || batchFilledCount === 0}
+                    onClick={() => { setBatchRows({}); setBatchRowErrors({}); }}
+                    className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    Xóa nháp bảng
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!maySaveDetail || batchSubmitting || batchFilledCount === 0}
+                    onClick={() => void handleBatchSubmit()}
+                    className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {batchSubmitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    <span>
+                      {batchSubmitting
+                        ? batchProgress || 'Đang lưu...'
+                        : isTeacherActing
+                          ? `Lưu bảng Tổ ${effectiveTeam} (${batchFilledCount} HS • GVCN thay mặt)`
+                          : `Lưu bảng Tổ ${effectiveTeam} (${batchFilledCount} HS)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTeamSubTab('packets')}
+                    className="px-3.5 py-2 rounded-xl bg-[#102744] hover:bg-slate-800 text-white text-xs font-bold"
+                  >
+                    Gửi phiếu chốt tuần →
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
       <form onSubmit={handleSubmit} className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <label className="space-y-1 text-xs font-semibold text-slate-700">
@@ -1337,8 +2192,12 @@ export function FlexibleTeamEntryTab({
             <select
               disabled={!isTeacher}
               value={effectiveTeam}
-              onChange={(e) => setSelectedTeam(Number(e.target.value) || 1)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-[#102744] disabled:bg-slate-100"
+              onChange={(e) => {
+                if (isTeacher) {
+                  setSelectedTeam(Number(e.target.value) || 1);
+                }
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-[#102744] disabled:bg-slate-100 disabled:opacity-95 disabled:cursor-not-allowed"
             >
               {[1, 2, 3, 4].map((t) => (
                 <option key={t} value={t}>
@@ -1393,6 +2252,7 @@ export function FlexibleTeamEntryTab({
           </label>
         </div>
 
+        {!weekRule.config ? <p className="text-xs text-rose-700" role="alert">{weekRule.error} Chưa thể gửi ghi nhận.</p> : <>
         <label className="block space-y-1 text-xs font-semibold text-slate-700">
           <span>Môn học / Tiết học / Buổi (tùy chọn)</span>
           <input
@@ -1561,10 +2421,10 @@ export function FlexibleTeamEntryTab({
         </div>
 
         {/* Phát biểu & Đề xuất việc làm tốt */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
-          <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-2.5">
+        <div className={`grid grid-cols-1 ${speakingEntry.enabled ? 'md:grid-cols-2' : ''} gap-4 pt-2 border-t border-slate-200`}>
+          {speakingEntry.enabled && <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-emerald-900">B. Phát biểu xây dựng bài</span>
+              <span className="text-xs font-bold text-emerald-900">B. Tổng lượt phát biểu trong tuần</span>
               <span className="text-xs font-bold text-emerald-700">
                 +{speakingTurns * config.speakingPoints}đ ({speakingTurns} × {config.speakingPoints}đ)
               </span>
@@ -1580,14 +2440,16 @@ export function FlexibleTeamEntryTab({
               <input
                 type="number"
                 min={0}
-                max={20}
+                max={MAX_SPEAKING_TURNS_PER_SUBMISSION}
+                step={1}
                 value={speakingTurns}
-                onChange={(e) => setSpeakingTurns(Math.max(0, Math.min(20, Number(e.target.value) || 0)))}
+                onChange={(e) => setSpeakingTurns(Number(e.target.value))}
                 className="w-20 px-2 py-1.5 rounded-lg border border-emerald-300 bg-white text-center font-bold text-sm"
               />
               <button
                 type="button"
-                onClick={() => setSpeakingTurns((v) => Math.min(20, v + 1))}
+                disabled={speakingTurns >= MAX_SPEAKING_TURNS_PER_SUBMISSION}
+                onClick={() => setSpeakingTurns((v) => v < MAX_SPEAKING_TURNS_PER_SUBMISSION ? v + 1 : v)}
                 className="w-8 h-8 rounded-lg bg-white border border-emerald-300 font-bold text-emerald-800"
               >
                 +
@@ -1596,11 +2458,12 @@ export function FlexibleTeamEntryTab({
                 type="text"
                 value={speakingNote}
                 onChange={(e) => setSpeakingNote(e.target.value)}
-                placeholder="Ghi chú môn/bài phát biểu..."
+                placeholder="Ghi chú (tùy chọn)..."
                 className="flex-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs"
               />
             </div>
-          </div>
+            <p className="text-[11px] text-emerald-800">Nhập tổng lượt chưa gửi của tuần; kiểm tra bản ghi đã gửi để không cộng trùng. Tối đa {MAX_SPEAKING_TURNS_PER_SUBMISSION} lượt mỗi lần gửi theo giới hạn API.</p>
+          </div>}
 
           <div className="p-4 rounded-xl bg-teal-50/50 border border-teal-200 space-y-2.5">
             <div className="flex items-center justify-between">
@@ -1648,15 +2511,18 @@ export function FlexibleTeamEntryTab({
           />
           <button
             type="submit"
-            disabled={isSubmitting || !activeStudent}
+            disabled={!maySaveDetail || isSubmitting || !activeStudent || !weekRule.config || classifiedRule !== weekRule.config || classifiedWeek !== weekNumber}
             className="px-5 py-2.5 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
           >
             {isSubmitting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{isSubmitting ? 'Đang gửi...' : 'Gửi ghi nhận lên Trung tâm Kiểm duyệt'}</span>
+            <span>{isSubmitting ? 'Đang gửi...' : previewMode ? 'Gửi thử (không ghi dữ liệu)' : isTeacherActing ? `Lưu ghi nhận (GVCN thay Tổ ${effectiveTeam})` : 'Lưu ghi nhận chi tiết'}</span>
           </button>
         </div>
+        </>}
       </form>
+      )}
 
+      {!isTeacher && <TeamWeeklyPacketPanel ownerUid={ownerUid} workspaceId={workspaceId} academicYearId={classConfig.schoolYear} role="leader" records={records} weekNumber={weekNumber} teamId={effectiveTeam} preview={previewMode} actingByTeacher={isTeacherActing} isWeekLocked={isWeekLocked} onEntryState={handlePacketEntryState} busyEntry={isSubmitting || batchSubmitting} ruleReady={!!weekRule.config} onToast={onToast}/>}
       {/* Danh sách đã gửi của tổ trong tuần */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
         <h3 className="font-bold text-sm text-[#102744]">
@@ -1684,7 +2550,7 @@ export function FlexibleTeamEntryTab({
                 {recentTeamRecords.map((rec) => {
                   const stMeta = getFlexibleStatusMeta(rec.status);
                   const canCancel =
-                    onCancelOwnRecord &&
+                    !previewMode && maySaveDetail && onCancelOwnRecord &&
                     (rec.status === 'pending' || rec.status === 'needs_confirmation' || rec.status === 'needs_revision');
                   return (
                     <tr key={rec.id}>
@@ -1744,6 +2610,8 @@ export function FlexibleTeamEntryTab({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -1756,6 +2624,7 @@ export interface FlexibleModerationPanelProps {
   records: FlexibleEmulationRecord[];
   config: FlexibleEmulationConfig;
   auditLogs: FlexibleAuditLogRecord[];
+  classConfig: ClassConfig;
   isTeacher: boolean;
   onApproveRecord: (record: FlexibleEmulationRecord, approvedPoint: number, note?: string) => Promise<void>;
   onBulkApproveCommon: (records: FlexibleEmulationRecord[]) => Promise<void>;
@@ -1775,6 +2644,7 @@ export interface FlexibleModerationPanelProps {
     reason: string
   ) => Promise<void>;
   onToast: (message: string, type?: 'success' | 'error') => void;
+  isWeekLocked?: (weekNumber: number) => boolean;
 }
 
 type ModerationQueueKey =
@@ -1790,6 +2660,7 @@ export function FlexibleModerationPanel({
   records,
   config,
   auditLogs,
+  classConfig,
   isTeacher,
   onApproveRecord,
   onBulkApproveCommon,
@@ -1797,6 +2668,7 @@ export function FlexibleModerationPanel({
   onConvertAbsence,
   onReclassifyRecord,
   onToast,
+  isWeekLocked,
 }: FlexibleModerationPanelProps) {
   const [queue, setQueue] = useState<ModerationQueueKey>('common_violation');
   const [bonusPointInputs, setBonusPointInputs] = useState<Record<string, string>>({});
@@ -1804,6 +2676,29 @@ export function FlexibleModerationPanel({
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isBulkBusy, setIsBulkBusy] = useState(false);
+  const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
+  const [showBulkConfirmModal, setShowBulkConfirmModal] = useState(false);
+  const [selectedRoutineConfirmationIds, setSelectedRoutineConfirmationIds] = useState<string[]>([]);
+  const [showRoutineConfirmModal, setShowRoutineConfirmModal] = useState(false);
+
+  const isWkLockedFn = useMemo(() => isWeekLocked || ((wk: number) => false), [isWeekLocked]);
+
+  const suspectedIds = useMemo(() => {
+    const ids = new Set<string>();
+    const groups = new Map<string, FlexibleEmulationRecord[]>();
+    for (const r of records) {
+      const k = r.eventDate;
+      const group = groups.get(k) || [];
+      for (const other of group) if (isSuspectedDuplicate(r, other)) { ids.add(r.id); ids.add(other.id); }
+      group.push(r); groups.set(k, group);
+    }
+    return ids;
+  }, [records]);
+  const duplicateReason = 'Nghi trùng sự việc — cần đối chiếu, không duyệt hoặc tính điểm lần hai.';
+  const checkDuplicateAwareEligibility = (...args: Parameters<typeof evaluateFlexibleRecordEligibility>) =>
+    suspectedIds.has(args[0].id) ? { eligible: false, reason: duplicateReason } : evaluateFlexibleRecordEligibility(...args);
+  const checkDuplicateAwareRoutine = (...args: Parameters<typeof evaluateRoutineConfirmationEligibility>) =>
+    suspectedIds.has(args[0].id) ? { eligible: false, reason: duplicateReason } : evaluateRoutineConfirmationEligibility(...args);
 
   const pendingBuckets = useMemo(() => {
     const isPending = (r: FlexibleEmulationRecord) =>
@@ -1826,6 +2721,27 @@ export function FlexibleModerationPanel({
     };
   }, [records]);
 
+  const routineConfirmationEligibleList = useMemo(() => {
+    return pendingBuckets.needs_confirmation.filter(
+      (r) => checkDuplicateAwareRoutine(r, isWkLockedFn).eligible
+    );
+  }, [pendingBuckets.needs_confirmation, isWkLockedFn, suspectedIds]);
+
+  // All eligible pending records across queues checked via unified eligibility function
+  const allEligiblePendingRecords = useMemo(() => {
+    const allPending = [
+      ...pendingBuckets.common_violation,
+      ...pendingBuckets.special_violation,
+      ...pendingBuckets.excused_absence,
+      ...pendingBuckets.speaking,
+      ...pendingBuckets.other_bonus,
+    ];
+    return allPending.filter((r) => {
+      const check = checkDuplicateAwareEligibility(r, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+      return check.eligible;
+    });
+  }, [pendingBuckets, isWkLockedFn, specialVerifiedMap, bonusPointInputs, suspectedIds]);
+
   const queueTabs: { key: ModerationQueueKey; label: string; count: number; color: string }[] = [
     { key: 'common_violation', label: 'Vi phạm thường', count: pendingBuckets.common_violation.length, color: 'amber' },
     { key: 'special_violation', label: 'Vi phạm đặc biệt', count: pendingBuckets.special_violation.length, color: 'rose' },
@@ -1837,11 +2753,207 @@ export function FlexibleModerationPanel({
   ];
 
   const activeList = pendingBuckets[queue];
+  const teamWeekGroups = useMemo(() => groupPendingTeamWeeks(records), [records]);
+
+  const eligibleActiveList = useMemo(() => {
+    return activeList.filter(
+      (r) => checkDuplicateAwareEligibility(r, isWkLockedFn, specialVerifiedMap, bonusPointInputs).eligible
+    );
+  }, [activeList, isWkLockedFn, specialVerifiedMap, bonusPointInputs, suspectedIds]);
+
+  const handleToggleSelectAllQueue = (checked: boolean) => {
+    if (checked) {
+      const eligibleIds = eligibleActiveList.map((r) => r.id);
+      setSelectedRecordIds((prev) => Array.from(new Set([...prev, ...eligibleIds])));
+    } else {
+      const activeIds = new Set(activeList.map((r) => r.id));
+      setSelectedRecordIds((prev) => prev.filter((id) => !activeIds.has(id)));
+    }
+  };
+
+  const handleToggleSelectRecord = (id: string, checked: boolean) => {
+    if (checked) {
+      const rec = records.find((r) => r.id === id);
+      if (rec) {
+        const check = checkDuplicateAwareEligibility(rec, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+        if (!check.eligible) {
+          onToast(check.reason || 'Bản ghi không đủ điều kiện chọn.', 'error');
+          return;
+        }
+      }
+      setSelectedRecordIds((prev) => Array.from(new Set([...prev, id])));
+    } else {
+      setSelectedRecordIds((prev) => prev.filter((i) => i !== id));
+    }
+  };
+
+  const handleToggleSelectAllRoutine = (checked: boolean) => {
+    if (checked) {
+      const ids = routineConfirmationEligibleList.map((r) => r.id);
+      setSelectedRoutineConfirmationIds((prev) => Array.from(new Set([...prev, ...ids])));
+    } else {
+      const activeIds = new Set(routineConfirmationEligibleList.map((r) => r.id));
+      setSelectedRoutineConfirmationIds((prev) => prev.filter((id) => !activeIds.has(id)));
+    }
+  };
+
+  const handleToggleSelectRoutineRecord = (id: string, checked: boolean) => {
+    if (checked) {
+      const rec = records.find((r) => r.id === id);
+      if (rec) {
+        const check = checkDuplicateAwareRoutine(rec, isWkLockedFn);
+        if (!check.eligible) {
+          onToast(check.reason || 'Bản ghi không đủ điều kiện xác nhận lỗi thường.', 'error');
+          return;
+        }
+      }
+      setSelectedRoutineConfirmationIds((prev) => Array.from(new Set([...prev, id])));
+    } else {
+      setSelectedRoutineConfirmationIds((prev) => prev.filter((i) => i !== id));
+    }
+  };
+
+  const handleBulkApproveSelected = async () => {
+    if (selectedRecordIds.length === 0) {
+      onToast('Vui lòng chọn ít nhất một bản ghi hợp lệ để duyệt.', 'error');
+      return;
+    }
+    setShowBulkConfirmModal(true);
+  };
+
+  const handleBulkApproveAllEligible = async () => {
+    const eligibleIds = allEligiblePendingRecords.map((r) => r.id);
+    if (eligibleIds.length === 0) {
+      onToast('Không có bản ghi nào đủ điều kiện duyệt hàng loạt.', 'error');
+      return;
+    }
+    setSelectedRecordIds(eligibleIds);
+    setShowBulkConfirmModal(true);
+  };
+
+  const executeBulkApprove = async () => {
+    const recordsToProcess = records.filter((r) => selectedRecordIds.includes(r.id) && r.status !== 'approved');
+    if (recordsToProcess.length === 0) {
+      onToast('Không có bản ghi hợp lệ nào để duyệt.', 'error');
+      setShowBulkConfirmModal(false);
+      return;
+    }
+
+    setIsBulkBusy(true);
+    console.info('FLEX_BATCH_APPROVAL_START', { count: recordsToProcess.length });
+    let successCount = 0;
+    let skippedCount = 0;
+    let failCount = 0;
+    const failureReasons: string[] = [];
+
+    for (const rec of recordsToProcess) {
+      const eligibility = checkDuplicateAwareEligibility(rec, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+      if (!eligibility.eligible) {
+        skippedCount++;
+        continue;
+      }
+      try {
+        let pts = 0;
+        if (rec.eventType === 'excused_absence') {
+          pts = 0;
+        } else if (rec.eventType === 'other_bonus') {
+          pts = Number(bonusPointInputs[rec.id] || rec.approvedPoint || 0);
+          if (pts <= 0) pts = Number(rec.configuredPoint) || 0;
+        } else {
+          pts = Math.max(0, Number(rec.configuredPoint) * Math.max(1, Number(rec.quantity) || 1));
+        }
+        await onApproveRecord(rec, pts, 'Phê duyệt hàng loạt 360');
+        successCount++;
+      } catch (err) {
+        failCount++;
+        const errMsg = err instanceof Error ? err.message : 'Lỗi không xác định';
+        failureReasons.push(`${rec.studentName}: ${errMsg}`);
+        console.warn('FLEX_BATCH_APPROVAL_ERROR_ITEM', rec.id, err);
+      }
+    }
+
+    setIsBulkBusy(false);
+    setShowBulkConfirmModal(false);
+    setSelectedRecordIds([]);
+    console.info('FLEX_BATCH_APPROVAL_SUCCESS', { successCount, skippedCount, failCount });
+    if (successCount > 0) {
+      onToast(
+        `Đã duyệt thành công ${successCount} bản ghi thi đua linh hoạt.` +
+          `${skippedCount > 0 ? ` Bỏ qua ${skippedCount}` : ''}` +
+          `${failCount > 0 ? ` Lỗi ${failCount}` : ''}`
+      );
+    } else {
+      onToast(
+        `Không có bản ghi nào được duyệt thành công.` +
+          `${skippedCount > 0 ? ` Bỏ qua ${skippedCount}` : ''}` +
+          `${failCount > 0 ? ` Lỗi: ${failureReasons[0] || 'Không rõ'}` : ''}`,
+        'error'
+      );
+    }
+  };
+
+  const handleBulkApproveRoutineFromConfirmation = async () => {
+    const recordsToProcess = records.filter(
+      (r) => selectedRoutineConfirmationIds.includes(r.id) && (r.status === 'needs_confirmation' || r.status === 'needs_revision')
+    );
+    if (recordsToProcess.length === 0) {
+      onToast('Vui lòng chọn ít nhất một bản ghi lỗi thường cần xác nhận.', 'error');
+      setShowRoutineConfirmModal(false);
+      return;
+    }
+
+    setIsBulkBusy(true);
+    let successCount = 0;
+    let skippedCount = 0;
+    let failCount = 0;
+    const failureReasons: string[] = [];
+
+    for (const rec of recordsToProcess) {
+      const check = checkDuplicateAwareRoutine(rec, isWkLockedFn);
+      if (!check.eligible) {
+        skippedCount++;
+        continue;
+      }
+      try {
+        const pts = Number(config.commonViolationPoints) || 10;
+        await onReclassifyRecord(
+          rec,
+          'common_violation',
+          `GVCN xác nhận và duyệt hàng loạt nhóm cần xác nhận thành vi phạm thường (-${pts}đ).`
+        );
+        successCount++;
+      } catch (err) {
+        failCount++;
+        const errMsg = err instanceof Error ? err.message : 'Lỗi xử lý';
+        failureReasons.push(`${rec.studentName}: ${errMsg}`);
+        console.warn('FLEX_BATCH_ROUTINE_ERROR', rec.id, err);
+      }
+    }
+
+    setIsBulkBusy(false);
+    setShowRoutineConfirmModal(false);
+    setSelectedRoutineConfirmationIds([]);
+    if (successCount > 0) {
+      onToast(
+        `Đã xác nhận và duyệt thành công ${successCount} bản ghi thành vi phạm thường!` +
+          `${skippedCount > 0 ? ` Bỏ qua ${skippedCount}` : ''}` +
+          `${failCount > 0 ? ` Lỗi ${failCount}` : ''}`
+      );
+    } else {
+      onToast(
+        `Không có bản ghi nào được duyệt thành công.` +
+          `${skippedCount > 0 ? ` Bỏ qua ${skippedCount}` : ''}` +
+          `${failCount > 0 ? ` Lỗi: ${failureReasons[0] || 'Không rõ'}` : ''}`,
+        'error'
+      );
+    }
+  };
 
   const handleApproveSingle = async (rec: FlexibleEmulationRecord) => {
     if (!isTeacher) return;
-    if (rec.eventType === 'special_violation' && !specialVerifiedMap[rec.id]) {
-      onToast('Vi phạm đặc biệt bắt buộc đánh dấu “Đã xác minh sự việc” trước khi phê duyệt.', 'error');
+    const check = checkDuplicateAwareEligibility(rec, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+    if (!check.eligible) {
+      onToast(check.reason || 'Bản ghi không đủ điều kiện duyệt.', 'error');
       return;
     }
 
@@ -1869,6 +2981,18 @@ export function FlexibleModerationPanel({
 
   return (
     <div className="space-y-5">
+      {isTeacher && <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
+        <h3 className="font-bold text-[#102744]">Duyệt gộp theo tổ và tuần</h3>
+        <p className="text-xs text-slate-600">GVCN xem trực tiếp tất cả bản ghi đã gửi. Nhóm này là cách hiển thị gọn, chưa phải phiếu chốt tuần; kiểm tra chống trùng và quyền duyệt từng bản ghi vẫn được giữ nguyên.</p>
+        {teamWeekGroups.length===0?<p className="text-sm">Không có bản ghi chờ xử lý.</p>:teamWeekGroups.map(group=>{
+          const eligible=group.records.filter(r=>checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible);
+          return <details key={group.key} className="border rounded-xl p-3">
+            <summary className="cursor-pointer font-bold text-sm">Tuần {group.weekNumber} – Tổ {group.teamId}: {group.records.length} bản ghi · {eligible.length} đủ điều kiện</summary>
+            <div className="mt-3 space-y-1 max-h-80 overflow-y-auto">{group.records.map(r=><div key={r.id} className="text-xs border-b pb-2"><strong>{r.studentName}</strong> · {r.categoryName} × {r.quantity}<div>{checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible?'Đủ điều kiện duyệt':checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).reason||'Cần xử lý riêng'}</div></div>)}</div>
+            <button disabled={isBulkBusy||eligible.length===0} type="button" className="mt-3 rounded-lg px-3 py-2 bg-teal-700 text-white text-xs font-bold disabled:opacity-50" onClick={()=>{setSelectedRecordIds(eligible.map(r=>r.id));setShowBulkConfirmModal(true);}}>Xem và duyệt {eligible.length} bản ghi đủ điều kiện</button>
+          </details>
+        })}
+      </section>}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -1881,23 +3005,92 @@ export function FlexibleModerationPanel({
               <strong>Vắng không phép</strong> kèm lịch sử kiểm duyệt.
             </p>
           </div>
-          {isTeacher && queue === 'common_violation' && pendingBuckets.common_violation.length > 0 && (
-            <button
-              type="button"
-              disabled={isBulkBusy}
-              onClick={async () => {
-                setIsBulkBusy(true);
-                try {
-                  await onBulkApproveCommon(pendingBuckets.common_violation);
-                } finally {
-                  setIsBulkBusy(false);
-                }
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-            >
-              <Check className="w-4 h-4" />
-              <span>Duyệt hàng loạt ({pendingBuckets.common_violation.length} lỗi thường hợp lệ)</span>
-            </button>
+          {/* Bulk Action Bar for all eligible records across queues */}
+          {isTeacher && queue === 'needs_confirmation' && activeList.length > 0 && (
+            <div className="w-full flex flex-wrap items-center justify-between gap-3 p-3.5 bg-orange-50/70 border border-orange-200 rounded-2xl mt-3">
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={routineConfirmationEligibleList.length === 0}
+                    checked={
+                      routineConfirmationEligibleList.length > 0 &&
+                      routineConfirmationEligibleList.every((r) => selectedRoutineConfirmationIds.includes(r.id))
+                    }
+                    onChange={(e) => handleToggleSelectAllRoutine(e.target.checked)}
+                    className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 disabled:opacity-30 cursor-pointer"
+                  />
+                  <span>Chọn tất cả lỗi thường có thể xác nhận ({routineConfirmationEligibleList.length})</span>
+                </label>
+                <span className="text-xs text-slate-600">Đã chọn: <strong>{selectedRoutineConfirmationIds.length}</strong> bản ghi</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRoutineConfirmationIds([])}
+                  className="px-3 py-1.5 rounded-xl bg-slate-200 text-slate-700 hover:bg-slate-300 text-xs font-bold"
+                >
+                  Bỏ chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  disabled={isBulkBusy || selectedRoutineConfirmationIds.length === 0}
+                  onClick={() => setShowRoutineConfirmModal(true)}
+                  className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Xác nhận và duyệt vi phạm thường đã chọn ({selectedRoutineConfirmationIds.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isTeacher && queue !== 'needs_confirmation' && queue !== 'all_approved' && activeList.length > 0 && (
+            <div className="w-full flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl mt-3">
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={eligibleActiveList.length === 0}
+                    checked={
+                      eligibleActiveList.length > 0 &&
+                      eligibleActiveList.every((r) => selectedRecordIds.includes(r.id))
+                    }
+                    onChange={(e) => handleToggleSelectAllQueue(e.target.checked)}
+                    className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 disabled:opacity-30 cursor-pointer"
+                  />
+                  <span>Chọn tất cả hợp lệ trang này ({eligibleActiveList.length})</span>
+                </label>
+                <span className="text-xs text-slate-500">Đã chọn: <strong>{selectedRecordIds.length}</strong> bản ghi</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecordIds([])}
+                  className="px-3 py-1.5 rounded-xl bg-slate-200 text-slate-700 hover:bg-slate-300 text-xs font-bold"
+                >
+                  Bỏ chọn tất cả
+                </button>
+                <button
+                  type="button"
+                  disabled={isBulkBusy || selectedRecordIds.length === 0}
+                  onClick={handleBulkApproveSelected}
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Duyệt các phiếu đã chọn ({selectedRecordIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBulkBusy || allEligiblePendingRecords.length === 0}
+                  onClick={handleBulkApproveAllEligible}
+                  className="px-4 py-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Duyệt tất cả phiếu đủ điều kiện ({allEligiblePendingRecords.length})</span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -1939,8 +3132,17 @@ export function FlexibleModerationPanel({
             {activeList.map((rec) => {
               const stMeta = getFlexibleStatusMeta(rec.status);
               const isExcused = rec.eventType === 'excused_absence';
-              const isUnexcused = isUnexcusedAbsenceRecord(rec);
               const isBusy = busyId === rec.id;
+              const eligibility = checkDuplicateAwareEligibility(rec, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+              const routineEligibility = checkDuplicateAwareRoutine(rec, isWkLockedFn);
+              const isChecked = queue === 'needs_confirmation' ? selectedRoutineConfirmationIds.includes(rec.id) : selectedRecordIds.includes(rec.id);
+
+              const isAbsenceRelated =
+                isExcused ||
+                rec.eventType === 'excused_absence' ||
+                rec.categoryId?.toLowerCase().includes('absence') ||
+                rec.originalContent.toLowerCase().includes('vang') ||
+                rec.originalContent.toLowerCase().includes('nghi');
 
               return (
                 <div
@@ -1953,35 +3155,60 @@ export function FlexibleModerationPanel({
                         : 'bg-slate-50/60 border-slate-200'
                   }`}
                 >
-                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-2">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-sm text-[#102744]">{rec.studentName}</span>
-                        <span className="text-xs text-slate-500">
-                          (Tổ {rec.teamId} • {rec.weekLabel} • {rec.eventDate}
-                          {rec.subjectOrPeriod ? ` • ${rec.subjectOrPeriod}` : ''})
-                        </span>
-                        <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${stMeta.badgeClass}`}>
-                          {stMeta.label}
-                        </span>
-                        {rec.needsReconciliation && (
-                          <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold">
-                            Cần đối chiếu điểm danh
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-800">
-                        <span className="font-semibold text-slate-500">Nội dung gốc: </span>
-                        <strong>{rec.originalContent}</strong>
-                        <span className="mx-2 text-slate-300">|</span>
-                        <span className="font-semibold text-slate-500">Nhóm: </span>
-                        <span className="font-bold">{rec.categoryName}</span>
-                      </div>
-                      {rec.classificationNote && (
-                        <div className="text-[11px] text-slate-600">{rec.classificationNote}</div>
+                  {/* Top section: student info, content, points */}
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 flex-1">
+                      {isTeacher && queue !== 'all_approved' && (
+                        <input
+                          type="checkbox"
+                          disabled={queue === 'needs_confirmation' ? !routineEligibility.eligible : !eligibility.eligible}
+                          checked={isChecked && !suspectedIds.has(rec.id)}
+                          onChange={(e) => {
+                            if (queue === 'needs_confirmation') {
+                              handleToggleSelectRoutineRecord(rec.id, e.target.checked);
+                            } else {
+                              handleToggleSelectRecord(rec.id, e.target.checked);
+                            }
+                          }}
+                          className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 mt-1 shrink-0 disabled:opacity-30 cursor-pointer"
+                          title={queue === 'needs_confirmation' ? routineEligibility.reason || 'Chọn xác nhận lỗi thường' : eligibility.reason || 'Chọn bản ghi'}
+                        />
                       )}
-                      <div className="text-[11px] text-slate-500">
-                        Người gửi: <strong>{rec.submittedBy}</strong> ({rec.submittedByRole}) • Lúc {formatDateTimeVi(rec.submittedAtMs)}
+                      <div className="space-y-1.5 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-[#102744]">{rec.studentName}</span>
+                          <span className="text-xs text-slate-500">
+                            (Tổ {rec.teamId} • {rec.weekLabel} • {rec.eventDate}
+                            {rec.subjectOrPeriod ? ` • ${rec.subjectOrPeriod}` : ''})
+                          </span>
+                          <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${stMeta.badgeClass}`}>
+                            {stMeta.label}
+                          </span>
+                          {suspectedIds.has(rec.id) && <span className="px-2 py-1 rounded bg-rose-100 text-rose-800 text-xs font-bold">Nghi trùng sự việc</span>}
+                          {rec.needsReconciliation && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold">
+                              Cần đối chiếu điểm danh
+                            </span>
+                          )}
+                          {!eligibility.eligible && rec.status !== 'approved' && (
+                            <span className="text-[11px] text-rose-600 font-medium bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                              ⚠️ {eligibility.reason}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-800">
+                          <span className="font-semibold text-slate-500">Nội dung gốc: </span>
+                          <strong>{rec.originalContent}</strong>
+                          <span className="mx-2 text-slate-300">|</span>
+                          <span className="font-semibold text-slate-500">Nhóm: </span>
+                          <span className="font-bold">{rec.categoryName}</span>
+                        </div>
+                        {rec.classificationNote && (
+                          <div className="text-[11px] text-slate-600">{rec.classificationNote}</div>
+                        )}
+                        <div className="text-[11px] text-slate-500">
+                          Người gửi: <strong>{rec.submittedBy}</strong> ({rec.submittedByRole}) • Lúc {formatDateTimeVi(rec.submittedAtMs)}
+                        </div>
                       </div>
                     </div>
 
@@ -1989,7 +3216,7 @@ export function FlexibleModerationPanel({
                       {isExcused ? (
                         <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-100 border border-sky-300 text-sky-900 text-xs font-bold">
                           <CalendarCheck2 className="w-3.5 h-3.5" />
-                          <span>0 điểm (Khóa không trừ)</span>
+                          <span>0đ (Khóa không trừ)</span>
                         </div>
                       ) : rec.eventType === 'other_bonus' ? (
                         <div className="text-xs font-bold text-emerald-700">
@@ -2007,10 +3234,11 @@ export function FlexibleModerationPanel({
                     </div>
                   </div>
 
-                  {isTeacher && (
-                    <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
-                      {rec.status !== 'approved' && rec.eventType === 'special_violation' && (
-                        <label className="flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-2.5 py-1.5 rounded-lg border border-rose-300 cursor-pointer">
+                  {/* Bottom action bar: self-wrapping when width is low */}
+                  {isTeacher && rec.status !== 'approved' && (
+                    <div className="pt-3 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+                      {rec.eventType === 'special_violation' && (
+                        <label className="flex items-center gap-1.5 text-xs font-bold text-rose-800 bg-white px-2.5 py-1.5 rounded-lg border border-rose-300 cursor-pointer shadow-xs">
                           <input
                             type="checkbox"
                             checked={Boolean(specialVerifiedMap[rec.id])}
@@ -2023,7 +3251,7 @@ export function FlexibleModerationPanel({
                         </label>
                       )}
 
-                      {rec.status !== 'approved' && rec.eventType === 'other_bonus' && (
+                      {rec.eventType === 'other_bonus' && (
                         <input
                           type="number"
                           min={1}
@@ -2033,7 +3261,7 @@ export function FlexibleModerationPanel({
                           onChange={(e) =>
                             setBonusPointInputs((p) => ({ ...p, [rec.id]: e.target.value }))
                           }
-                          className="w-40 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-800"
+                          className="w-36 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-bold text-emerald-800"
                         />
                       )}
 
@@ -2044,149 +3272,86 @@ export function FlexibleModerationPanel({
                         onChange={(e) =>
                           setReasonInputs((p) => ({ ...p, [rec.id]: e.target.value }))
                         }
-                        className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                       />
 
-                      {rec.status !== 'approved' && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleApproveSingle(rec)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 disabled:opacity-50"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>{isExcused ? 'Xác nhận Vắng CP (0đ)' : 'Phê duyệt'}</span>
-                          </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || suspectedIds.has(rec.id)}
+                        onClick={() => void handleApproveSingle(rec)}
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 disabled:opacity-50 shadow-xs"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isExcused ? 'Xác nhận Vắng CP (0đ)' : 'Phê duyệt'}</span>
+                      </button>
 
-                          {rec.status === 'needs_confirmation' && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={async () => {
-                                  setBusyId(rec.id);
-                                  try {
-                                    await onReclassifyRecord(
-                                      rec,
-                                      'excused_absence',
-                                      reasonInputs[rec.id]?.trim() || 'GVCN xác minh học sinh nghỉ có phép (0 điểm).'
-                                    );
-                                  } finally {
-                                    setBusyId(null);
-                                  }
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold"
-                              >
-                                Chuyển Vắng CP (0đ)
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={async () => {
-                                  setBusyId(rec.id);
-                                  try {
-                                    await onReclassifyRecord(
-                                      rec,
-                                      'common_violation',
-                                      reasonInputs[rec.id]?.trim() ||
-                                        `GVCN xác minh vi phạm thông thường (-${config.commonViolationPoints}đ).`
-                                    );
-                                  } finally {
-                                    setBusyId(null);
-                                  }
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
-                              >
-                                Duyệt lỗi thường (-{config.commonViolationPoints}đ)
-                              </button>
-                            </>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={async () => {
-                              setBusyId(rec.id);
-                              try {
-                                await onUpdateRecordDecision(
-                                  rec,
-                                  'needs_revision',
-                                  reasonInputs[rec.id]?.trim() || 'Yêu cầu Tổ trưởng kiểm tra và ghi rõ hơn.'
-                                );
-                              } finally {
-                                setBusyId(null);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-800 text-xs font-bold"
-                          >
-                            Trả lại sửa
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={async () => {
-                              setBusyId(rec.id);
-                              try {
-                                await onUpdateRecordDecision(
-                                  rec,
-                                  'rejected',
-                                  reasonInputs[rec.id]?.trim() || 'GVCN từ chối bản ghi sau khi xác minh.'
-                                );
-                              } finally {
-                                setBusyId(null);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-300 text-rose-700 text-xs font-bold"
-                          >
-                            Từ chối
-                          </button>
-                        </>
-                      )}
-
-                      {/* Nút chuyển đổi Vắng không phép <-> Vắng có phép (hoạt động cả trên bản ghi đã duyệt!) */}
-                      {isUnexcused && (
+                      {isAbsenceRelated && (
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={isBusy || suspectedIds.has(rec.id)}
                           onClick={async () => {
-                            const r =
-                              reasonInputs[rec.id]?.trim() ||
-                              'Phụ huynh bổ sung đơn xin phép hợp lệ — chuyển sang Vắng có phép (hoàn điểm).';
                             setBusyId(rec.id);
                             try {
-                              await onConvertAbsence(rec, 'excused_absence', r);
+                              await onReclassifyRecord(
+                                rec,
+                                'excused_absence',
+                                reasonInputs[rec.id]?.trim() || 'GVCN xác minh học sinh nghỉ có phép (0 điểm).'
+                              );
                             } finally {
                               setBusyId(null);
                             }
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold"
+                          className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs"
                         >
-                          Chuyển sang Vắng có phép (Hoàn điểm)
+                          Chuyển Vắng CP (0đ)
                         </button>
                       )}
 
-                      {isExcused && (
+                      {rec.status === 'needs_confirmation' && (
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={isBusy || suspectedIds.has(rec.id)}
                           onClick={async () => {
-                            const r =
-                              reasonInputs[rec.id]?.trim() ||
-                              'Kiểm tra lại không có đơn xin phép — chuyển sang Vắng không phép.';
                             setBusyId(rec.id);
                             try {
-                              await onConvertAbsence(rec, 'unexcused_absence', r);
+                              await onReclassifyRecord(
+                                rec,
+                                'common_violation',
+                                reasonInputs[rec.id]?.trim() ||
+                                  `GVCN xác minh vi phạm thông thường (-${config.commonViolationPoints}đ).`
+                              );
                             } finally {
                               setBusyId(null);
                             }
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold"
+                          className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs"
                         >
-                          Chuyển sang Vắng không phép (-{config.commonViolationPoints}đ)
+                          Duyệt lỗi thường (-{config.commonViolationPoints}đ)
                         </button>
                       )}
+
+                      {suspectedIds.has(rec.id) && <button type="button" disabled={isBusy || !reasonInputs[rec.id]?.trim()} onClick={async () => {
+                        setBusyId(rec.id);
+                        try { await onUpdateRecordDecision(rec, 'rejected', reasonInputs[rec.id].trim()); }
+                        finally { setBusyId(null); }
+                      }} className="px-3 py-1.5 rounded-lg bg-rose-100 text-rose-800 text-xs font-bold disabled:opacity-50">Từ chối phiếu trùng (ghi lý do trước)</button>}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          const reason = prompt('Nhập lý do từ chối / trả lại chỉnh sửa:');
+                          if (!reason || !reason.trim()) return;
+                          setBusyId(rec.id);
+                          try {
+                            await onUpdateRecordDecision(rec, 'needs_revision', reason.trim());
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold"
+                      >
+                        Trả lại sửa
+                      </button>
                     </div>
                   )}
                 </div>
@@ -2197,30 +3362,159 @@ export function FlexibleModerationPanel({
       </div>
 
       {/* Nhật ký kiểm duyệt & chuyển đổi */}
-      <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
-        <h4 className="font-bold text-sm text-[#102744] flex items-center gap-2">
+      <details className="rounded-2xl bg-white border border-slate-200 p-4 shadow-xs group">
+        <summary className="font-bold text-sm text-[#102744] flex items-center gap-2 cursor-pointer list-none select-none">
           <History className="w-4 h-4 text-slate-500" />
-          <span>Nhật ký Kiểm duyệt & Điều chỉnh Thi đua Linh hoạt ({auditLogs.length})</span>
-        </h4>
-        {auditLogs.length === 0 ? (
-          <div className="text-xs text-slate-500">Chưa có lịch sử kiểm duyệt thi đua linh hoạt.</div>
-        ) : (
-          <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-            {auditLogs.slice(0, 30).map((log) => (
-              <div key={log.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                <div>
-                  <span className="font-bold text-[#102744]">{log.action}: </span>
-                  <span className="text-slate-700">{log.summary}</span>
-                  {log.reason && <span className="text-slate-500"> — Lý do: {log.reason}</span>}
+          <span>Xem Nhật ký kiểm duyệt ({auditLogs.length} bản ghi)</span>
+          <span className="text-xs font-normal text-slate-400 ml-auto group-open:rotate-180 transition-transform">▼</span>
+        </summary>
+        <div className="pt-3 mt-3 border-t border-slate-100 space-y-3">
+          {auditLogs.length === 0 ? (
+            <div className="text-xs text-slate-500">Chưa có lịch sử kiểm duyệt thi đua linh hoạt.</div>
+          ) : (
+            <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+              {auditLogs.slice(0, 30).map((log) => (
+                <div key={log.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <div>
+                    <span className="font-bold text-[#102744]">{log.action}: </span>
+                    <span className="text-slate-700">{log.summary}</span>
+                    {log.reason && <span className="text-slate-500"> — Lý do: {log.reason}</span>}
+                  </div>
+                  <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                    {log.actorEmail} • {formatDateTimeVi(log.timestampMs)}
+                  </span>
                 </div>
-                <span className="text-[11px] text-slate-500 whitespace-nowrap">
-                  {log.actorEmail} • {formatDateTimeVi(log.timestampMs)}
-                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </details>
+
+      {/* Modal xác nhận duyệt hàng loạt */}
+      {showBulkConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h3 className="text-base font-extrabold text-[#102744] flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                <span>Xác nhận phê duyệt hàng loạt Thi đua linh hoạt 360</span>
+              </h3>
+              <button type="button" onClick={() => setShowBulkConfirmModal(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div>Lớp: <strong>{classConfig.className}</strong> • Năm học: <strong>{classConfig.schoolYear || '2026-2027'}</strong></div>
+                <div>Số bản ghi đã chọn: <strong className="text-emerald-700">{selectedRecordIds.length}</strong></div>
+                <div>Số bản ghi đủ điều kiện chờ duyệt trong lựa chọn: <strong className="text-[#0C9BA6]">{records.filter(r => selectedRecordIds.includes(r.id) && r.status === 'pending').length}</strong></div>
               </div>
-            ))}
+
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {selectedRecordIds.map(id => {
+                  const r = records.find(item => item.id === id);
+                  if (!r) return null;
+                  const isEligible = r.status === 'pending';
+                  return (
+                    <div key={r.id} className="p-3 flex items-center justify-between gap-2 hover:bg-slate-50">
+                      <div>
+                        <div className="font-bold text-[#102744]">{r.studentName} (Tổ {r.teamId})</div>
+                        <div className="text-[11px] text-slate-500">{r.weekLabel} • {r.categoryName || r.eventType} • {r.originalContent}</div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isEligible ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
+                        {isEligible ? 'Đủ điều kiện' : `Trạng thái: ${r.status}`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <p className="text-slate-600 italic">
+                Lưu ý: Hệ thống sẽ tự động bỏ qua các phiếu không còn ở trạng thái chờ duyệt hoặc chưa đủ xác minh đặc biệt. Vắng có phép được gán 0đ.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t">
+              <button
+                type="button"
+                onClick={() => setShowBulkConfirmModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isBulkBusy}
+                onClick={() => void executeBulkApprove()}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs disabled:opacity-50 flex items-center gap-2"
+              >
+                {isBulkBusy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                <span>{isBulkBusy ? 'Đang xử lý...' : 'Xác nhận duyệt hàng loạt'}</span>
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {showRoutineConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b pb-3">
+              <h3 className="text-base font-extrabold text-[#102744] flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-amber-600" />
+                <span>Xác nhận và duyệt vi phạm thường hàng loạt ({selectedRoutineConfirmationIds.length} bản ghi)</span>
+              </h3>
+              <button type="button" onClick={() => setShowRoutineConfirmModal(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1">
+                <p className="font-bold">Quy chế áp dụng:</p>
+                <p>Điểm trừ vi phạm thường: <strong>-{config.commonViolationPoints}đ</strong> (theo cấu hình phiên bản hiện hành). Không thay đổi nội dung gốc.</p>
+              </div>
+
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {records
+                  .filter((r) => selectedRoutineConfirmationIds.includes(r.id))
+                  .map((rec) => (
+                    <div key={rec.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-[#102744]">{rec.studentName} <span className="text-slate-500 font-normal">({rec.weekLabel} • {rec.eventDate})</span></div>
+                        <div className="text-slate-700 mt-0.5">Nội dung gốc: <strong>{rec.originalContent}</strong></div>
+                      </div>
+                      <div className="text-right shrink-0 font-extrabold text-amber-700">
+                        -{config.commonViolationPoints}đ
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t">
+              <button
+                type="button"
+                disabled={isBulkBusy}
+                onClick={() => setShowRoutineConfirmModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-200 text-slate-700 hover:bg-slate-300 font-bold text-xs"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isBulkBusy || selectedRoutineConfirmationIds.length === 0}
+                onClick={() => void handleBulkApproveRoutineFromConfirmation()}
+                className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs disabled:opacity-50"
+              >
+                {isBulkBusy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                <span>{isBulkBusy ? 'Đang xử lý...' : `Xác nhận và Duyệt (${selectedRoutineConfirmationIds.length})`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2232,12 +3526,15 @@ export function FlexibleModerationPanel({
 export interface FlexibleTeamStandingsTabProps {
   students: StudentRecord[];
   records: FlexibleEmulationRecord[];
-  config: FlexibleEmulationConfig;
+  verifiedHistory?: FlexibleEmulationConfig[];
+  ownerUid: string;
+  workspaceId: string;
   teamHistory: FlexibleTeamHistoryRecord[];
   weekSnapshots: FlexibleWeekSnapshot[];
   classConfig: ClassConfig;
   isTeacher: boolean;
-  onLockWeek: (weekNumber: number) => Promise<void>;
+  verifiedCloseSources: boolean;
+  onLockWeek: (weekNumber: number, completion: FlexibleWeekCompletion) => Promise<void>;
   onReopenWeek: (weekNumber: number, reason: string) => Promise<void>;
   onSelectStudentProfile?: (student: StudentRecord) => void;
 }
@@ -2245,11 +3542,14 @@ export interface FlexibleTeamStandingsTabProps {
 export function FlexibleTeamStandingsTab({
   students,
   records,
-  config,
+  verifiedHistory,
+  ownerUid,
+  workspaceId,
   teamHistory,
   weekSnapshots,
   classConfig,
   isTeacher,
+  verifiedCloseSources,
   onLockWeek,
   onReopenWeek,
   onSelectStudentProfile,
@@ -2265,41 +3565,59 @@ export function FlexibleTeamStandingsTab({
     [weekSnapshots, weekNumber]
   );
 
-  const standings = useMemo(
-    () =>
-      calculateFlexibleWeekStandings({
-        weekNumber,
-        students,
-        records,
-        config,
-        teamHistory,
-        lockedSnapshot: currentSnapshot?.status === 'locked' ? currentSnapshot : null,
-      }),
-    [weekNumber, students, records, config, teamHistory, currentSnapshot]
-  );
+  const scope = useMemo(() => ({ownerUid, workspaceId, academicYearId: classConfig.schoolYear}), [ownerUid, workspaceId, classConfig.schoolYear]);
+  const weekRule = useMemo(() => resolveHistoricalFlexibleWeek(verifiedHistory, weekNumber, scope), [verifiedHistory, weekNumber, scope]);
+  const resolvedStandings = useMemo(() => calculateHistoricalFlexibleStandings({
+    weekNumber, students, records, teamHistory,
+    lockedSnapshot: currentSnapshot?.status === 'locked' ? currentSnapshot : null,
+  }, verifiedHistory, scope), [weekNumber, students, records, teamHistory, currentSnapshot, verifiedHistory, scope]);
+  // Empty placeholder is never rendered as a score or exported.
+  const standings: NonNullable<typeof resolvedStandings> = resolvedStandings || {weekNumber, weekId: buildWeekId(weekNumber), weekLabel: buildWeekLabel(weekNumber), basePoints: 0, rankingMode: 'average', isLocked: false, configVersion: 0, teamStats: [], studentSummaries: {}, pendingTotalCount: 0};
 
-  // Multi-week comparison (up to last 6 active weeks)
+  // Teacher confirms the actual reports received from all four leaders; no inference from zero records.
+  const completionCheck = useMemo(() => {
+    if (!isTeacher || standings.isLocked) return {key: '', reason: ''};
+    if (!verifiedCloseSources) return {key: '', reason: 'Chưa xác minh được dữ liệu máy chủ. Hãy kiểm tra kết nối và tải lại bảng.'};
+    if (!resolvedStandings) return {key: '', reason: weekRule.error || 'Chưa có quy chế lịch sử hợp lệ.'};
+    try { return {key: buildFlexibleWeekCompletionKey({scope, week: weekNumber, config: weekRule.config, students, records, teamHistory}), reason: ''}; }
+    catch (err) { return {key: '', reason: err instanceof Error ? err.message : 'Chưa đủ điều kiện xác nhận 4 tổ.'}; }
+  }, [isTeacher, verifiedCloseSources, standings.isLocked, resolvedStandings, scope, weekNumber, weekRule.config, weekRule.error, students, records, teamHistory]);
+  const completionKey = completionCheck.key;
+  const [completion, setCompletion] = useState<FlexibleWeekCompletion>({key: '', teams: []});
+  React.useEffect(() => { setCompletion({key: completionKey, teams: []}); }, [completionKey]);
+  const confirmedTeams = completion.key === completionKey && completionKey ? completion.teams : [];
+  const allTeamsConfirmed = hasFlexibleWeekCompletion(completion, completionKey);
+
   const comparisonWeeks = useMemo(() => {
     const wks = new Set<number>([weekNumber]);
-    records.forEach((r) => wks.add(parseWeekNumber(r.weekNumber || r.weekId)));
-    weekSnapshots.forEach((s) => wks.add(parseWeekNumber(s.weekNumber || s.id)));
-    return Array.from(wks)
-      .sort((a, b) => a - b)
-      .slice(-6)
-      .map((wk) => {
-        const snap = weekSnapshots.find((s) => parseWeekNumber(s.weekNumber || s.id) === wk) || null;
-        return calculateFlexibleWeekStandings({
-          weekNumber: wk,
-          students,
-          records,
-          config,
-          teamHistory,
-          lockedSnapshot: snap?.status === 'locked' ? snap : null,
-        });
-      });
-  }, [weekNumber, records, weekSnapshots, students, config, teamHistory]);
+    records.forEach(r => { if (Number.isSafeInteger(r.weekNumber) && r.weekNumber >= 1 && r.weekNumber <= 35) wks.add(r.weekNumber); });
+    weekSnapshots.forEach(s => { if (Number.isSafeInteger(s.weekNumber) && s.weekNumber >= 1 && s.weekNumber <= 35) wks.add(s.weekNumber); });
+    return Array.from(wks).sort((a,b) => a-b).slice(-6).flatMap(wk => {
+      const snap = weekSnapshots.find(s => s.weekNumber === wk && s.status === 'locked') || null;
+      const computed = calculateHistoricalFlexibleStandings({weekNumber: wk, students, records, teamHistory, lockedSnapshot: snap}, verifiedHistory, scope);
+      return computed ? [computed] : [];
+    });
+  }, [weekNumber, records, weekSnapshots, students, verifiedHistory, scope, teamHistory]);
+
+  const [periodMode, setPeriodMode] = useState<'month' | 'semester_1' | 'semester_2' | 'academic_year'>('academic_year');
+  const [periodMonth, setPeriodMonth] = useState(() => new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Ho_Chi_Minh'}).slice(0,7));
+  // Do not guess a semester boundary if historic regulations disagree.
+  const semesterBoundaries = [...new Set((verifiedHistory || []).map(c => c.semester1EndWeek))];
+  const periodBoundary = semesterBoundaries.length === 1 ? semesterBoundaries[0] : undefined;
+  const periodReport = useMemo(() => aggregateFlexibleTeamPeriod({snapshots:weekSnapshots, records, scope, mode:periodMode, month:periodMonth, semester1EndWeek:periodBoundary}), [weekSnapshots, records, scope, periodMode, periodMonth, periodBoundary]);
+  const periodLabel = periodMode === 'month' ? `Tháng ${periodMonth}` : periodMode === 'semester_1' ? `Học kỳ I (đến tuần ${periodBoundary ?? '—'})` : periodMode === 'semester_2' ? `Học kỳ II (sau tuần ${periodBoundary ?? '—'})` : 'Cả năm học';
+  const exportPeriod = () => {
+    if (!isTeacher || !periodReport.validFilter) return;
+    const monthly = periodMode === 'month';
+    const wb = XLSX.utils.book_new();
+    const sheet = XLSX.utils.json_to_sheet(periodReport.rows.map(r => ({'Tổ':`Tổ ${r.teamId}`, ...(monthly ? {'Phiếu đã duyệt':r.recordCount} : {'Tuần có thành viên':r.weeks,'Lượt HS-tuần':r.memberWeeks,'Tổng điểm đã chốt':r.weeks ? r.totalScore : '—','Bình quân HS-tuần':r.averageScore === null ? '—' : Number(r.averageScore.toFixed(2))}), 'Lỗi thường':r.common,'Lỗi đặc biệt':r.special,'Vắng CP':r.excused,'Điểm trừ':r.deduction,'Lượt phát biểu':r.speaking,'Điểm phát biểu':r.speakingPoints,'Điểm cộng khác':r.otherPoints})), {origin:'A5'} as any);
+    XLSX.utils.sheet_add_aoa(sheet, [[periodLabel], [monthly?'Thống kê phiếu theo ngày ghi trên phiếu và tổ ghi trên phiếu; không phải điểm chốt tháng.':'Chỉ tổng hợp bản chốt hợp lệ; bình quân = tổng điểm / lượt học sinh-tuần.'], [monthly?`Phiếu loại vì dữ liệu bất hợp lệ: ${periodReport.excludedRecords}`:`Tuần sử dụng: ${periodReport.includedWeeks.join(', ') || 'Không có'}; tuần loại: ${periodReport.excludedWeeks.join(', ') || 'Không có'}`]], {origin:'A1'});
+    XLSX.utils.book_append_sheet(wb,sheet,'TongHop4To');
+    XLSX.writeFile(wb, `ThiDua4To_${periodMode}_${monthly?periodMonth:classConfig.schoolYear}.xlsx`);
+  };
 
   const handleExportExcel = () => {
+    if (!resolvedStandings) return;
     const rows = standings.teamStats.map((t) => ({
       'Hạng': t.rank > 0 ? (t.isTied ? `Đồng hạng ${t.rank}` : t.rank) : '—',
       'Tổ': t.teamName,
@@ -2320,15 +3638,45 @@ export function FlexibleTeamStandingsTab({
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(wb, ws, `ThiDua_Tuan_${weekNumber}`);
-    XLSX.writeFile(wb, `ThiDuaLinhHoat_${classConfig.className || 'Lop'}_Tuan${weekNumber}.xlsx`);
+    // Detail sheets are teacher-only, using the same approved/snapshot data as the screen.
+    if (isTeacher) {
+      for (const team of standings.teamStats) {
+        const members = Object.values(standings.studentSummaries)
+          .filter(m => m.teamId === team.teamId)
+          .sort((a, b) => (a.rosterOrder ?? Number.MAX_SAFE_INTEGER) - (b.rosterOrder ?? Number.MAX_SAFE_INTEGER) || a.studentName.localeCompare(b.studentName, 'vi'));
+        const speaking = showWeeklySpeakingColumn(members);
+        const detailRows = members.map((m, i) => ({
+          'STT': i + 1,
+          'Học sinh': m.studentName,
+          'Vi phạm đã duyệt': formatWeeklyApprovedViolations(m),
+          'Lỗi thường': m.commonViolationCount,
+          'Lỗi đặc biệt': m.specialViolationCount,
+          'Vắng CP (0đ)': m.excusedAbsenceCount,
+          'Điểm trừ': m.approvedDeductionPoints,
+          ...(speaking ? {'Lượt phát biểu': m.speakingCount, 'Điểm phát biểu': m.approvedSpeakingPoints} : {}),
+          'Cộng khác': m.approvedOtherBonusPoints,
+          'Điểm tuần': m.officialScore,
+        }));
+        const detailSheet = XLSX.utils.json_to_sheet(detailRows, {origin: 'A5'} as any);
+        XLSX.utils.sheet_add_aoa(detailSheet, [
+          [`Tổng kết ${team.teamName} — Tuần ${weekNumber}`],
+          [`${standings.isLocked ? 'Đã chốt' : 'Dự kiến từ phiếu đã duyệt, chưa chốt'} — Quy chế v${standings.configVersion}`],
+          ['Sĩ số', team.memberCount, 'Tổng điểm', team.totalOfficialScore, 'Bình quân', team.memberCount > 0 ? Number(team.averageOfficialScore.toFixed(2)) : '—'],
+        ], {origin: 'A1'});
+        detailSheet['!cols'] = [{wch:6}, {wch:29}, {wch:55}, ...Array(speaking ? 8 : 6).fill({wch:15})];
+        XLSX.utils.book_append_sheet(wb, detailSheet, `To_${team.teamId}`);
+      }
+    }
+    XLSX.writeFile(wb, `ThiDuaLinhHoat_${classConfig.className || 'Lop'}_Tuan${weekNumber}_${standings.isLocked ? 'DaChot' : 'DuKien'}.xlsx`);
   };
 
   const expandedMembers = useMemo(() => {
     if (expandedTeamId === null) return [];
     return Object.values(standings.studentSummaries)
       .filter((s) => s.teamId === expandedTeamId)
-      .sort((a, b) => b.officialScore - a.officialScore || a.studentName.localeCompare(b.studentName, 'vi'));
+      .sort((a, b) => (a.rosterOrder ?? Number.MAX_SAFE_INTEGER) - (b.rosterOrder ?? Number.MAX_SAFE_INTEGER) || a.studentName.localeCompare(b.studentName, 'vi'));
   }, [expandedTeamId, standings.studentSummaries]);
+  const showMemberSpeaking = showWeeklySpeakingColumn(expandedMembers);
 
   return (
     <div className="space-y-6">
@@ -2339,8 +3687,8 @@ export function FlexibleTeamStandingsTab({
             <span>Bảng xếp hạng Thi đua Linh hoạt 4 Tổ — Tuần {weekNumber}</span>
           </h2>
           <p className="text-xs text-slate-600 mt-1">
-            Xếp hạng theo <strong>{standings.rankingMode === 'total' ? 'Tổng điểm tổ' : 'Điểm bình quân tổ'}</strong> (ưu tiên phụ: tỷ lệ lỗi đặc biệt thấp hơn → tổng tỷ lệ vi phạm thấp hơn).{' '}
-            <strong>Vắng có phép</strong> hiển thị riêng (0đ) và không làm giảm điểm hay thứ hạng tổ.
+            {resolvedStandings ? <>Quy chế v{standings.configVersion}{standings.isLocked ? " (đã chốt)" : " (dự kiến)"} • Xếp hạng theo <strong>{standings.rankingMode === 'total' ? 'Tổng điểm tổ' : 'Điểm bình quân tổ'}</strong> (ưu tiên phụ: tỷ lệ lỗi đặc biệt thấp hơn → tổng tỷ lệ vi phạm thấp hơn).{' '}
+            <strong>Vắng có phép</strong> hiển thị riêng (0đ) và không làm giảm điểm hay thứ hạng tổ.</> : <span className="text-rose-700">{weekRule.error || "Không đủ dữ liệu lịch sử tuần."}</span>}
           </p>
         </div>
 
@@ -2363,6 +3711,7 @@ export function FlexibleTeamStandingsTab({
           <button
             type="button"
             onClick={handleExportExcel}
+            disabled={!resolvedStandings}
             className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" />
@@ -2372,11 +3721,11 @@ export function FlexibleTeamStandingsTab({
           {isTeacher && !standings.isLocked && (
             <button
               type="button"
-              disabled={isLocking}
+              disabled={isLocking || !resolvedStandings || !weekRule.config || !allTeamsConfirmed}
               onClick={async () => {
                 setIsLocking(true);
                 try {
-                  await onLockWeek(weekNumber);
+                  await onLockWeek(weekNumber, completion);
                 } finally {
                   setIsLocking(false);
                 }
@@ -2401,6 +3750,30 @@ export function FlexibleTeamStandingsTab({
         </div>
       </div>
 
+      {isTeacher && !standings.isLocked && (
+        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-[#102744]">GVCN xác nhận hoàn thành ghi nhận — Tuần {weekNumber} ({confirmedTeams.length}/4 tổ)</strong>
+            <span className="text-slate-500">Chỉ trong phiên • Không phải phiếu xác nhận trực tuyến của Tổ trưởng</span>
+          </div>
+          <p className="text-slate-600">Đánh dấu sau khi từng Tổ trưởng báo đã tổng hợp xong và GVCN đã xử lý các phiếu. Tổ không có vi phạm cũng cần xác nhận. Nếu dữ liệu thay đổi, kiểm tra và xác nhận lại.</p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[1,2,3,4].map(team => (
+              <label key={team} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2">
+                <input type="checkbox" checked={confirmedTeams.includes(team)} disabled={!completionKey || isLocking}
+                  onChange={e => { const checked = e.target.checked; setCompletion(prev => {
+                    const old = prev.key === completionKey ? prev.teams : [];
+                    return {key: completionKey, teams: checked ? [...new Set([...old, team])] : old.filter(t=>t !== team)};
+                  }); }} />
+                <span>Tổ {team} — đã hoàn tất</span>
+              </label>
+            ))}
+          </div>
+          {!completionKey && <p role="alert" className="text-amber-800">{completionCheck.reason || 'Chưa đủ điều kiện xác nhận.'}</p>}
+          {completionKey && !allTeamsConfirmed && <p className="text-amber-800">Cần xác nhận đủ 4 tổ trước khi chốt. Điểm hiện tại chỉ là dự kiến.</p>}
+        </div>
+      )}
+
       {standings.isLocked && (
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold">
@@ -2411,6 +3784,12 @@ export function FlexibleTeamStandingsTab({
           </div>
           {currentSnapshot?.lockedAtMs ? <span>Chốt lúc: {formatDateTimeVi(currentSnapshot.lockedAtMs)}</span> : null}
         </div>
+      )}
+
+      {isTeacher && standings.isLocked && standings.pendingTotalCount > 0 && (
+        <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+          Còn {standings.pendingTotalCount} phiếu chưa xử lý thuộc tuần đã chốt. Bảng điểm lịch sử vẫn giữ nguyên; GVCN cần đối chiếu trước khi công bố lại hoặc mở khóa có lý do.
+        </p>
       )}
 
       {showReopenBox && isTeacher && standings.isLocked && (
@@ -2442,6 +3821,7 @@ export function FlexibleTeamStandingsTab({
         </div>
       )}
 
+      {resolvedStandings && <>
       {/* Bảng 15 cột chuẩn */}
       <div className="rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -2486,10 +3866,12 @@ export function FlexibleTeamStandingsTab({
                         )}
                       </td>
                       <td className="py-3 px-2.5 font-bold text-[#102744] whitespace-nowrap">
-                        <div className="flex items-center gap-1">
+                        <button type="button" aria-expanded={isExpanded} aria-controls="flexible-team-member-summary"
+                          onClick={e => { e.stopPropagation(); setExpandedTeamId(isExpanded ? null : t.teamId); }}
+                          className="flex items-center gap-1 rounded-md px-2 py-1 border border-teal-200 text-[#006B55] bg-teal-50 hover:bg-teal-100 font-bold">
                           {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                          <span>{t.teamName}</span>
-                        </div>
+                          <span>{t.teamName} · {isExpanded ? 'Thu gọn' : 'Xem chi tiết'}</span>
+                        </button>
                       </td>
                       <td className="py-3 px-2.5 text-center font-semibold">{t.memberCount}</td>
                       <td className="py-3 px-2.5 text-right text-slate-600">{formatFlexiblePoint(t.totalBasePoints)}</td>
@@ -2520,22 +3902,41 @@ export function FlexibleTeamStandingsTab({
                         )}
                       </td>
                     </tr>
-                    {isExpanded && (
-                      <tr>
-                        <td colSpan={15} className="bg-slate-50 p-4 border-t border-slate-200">
-                          <div className="text-xs font-bold text-[#102744] mb-2">
-                            Chi tiết thành viên {t.teamName} — Tuần {weekNumber} (bấm vào học sinh để xem Hồ sơ rèn luyện 360)
+
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {standings.teamStats.filter(t => t.teamId === expandedTeamId).map(t => (
+        <section key={t.teamId} id="flexible-team-member-summary" className="rounded-2xl bg-white border border-slate-200 p-4 shadow-xs">
+          <div className="flex flex-wrap gap-2 mb-3" aria-label="Chọn tổ xem chi tiết">
+            {standings.teamStats.map(team => (
+              <button key={team.teamId} type="button" aria-pressed={expandedTeamId === team.teamId}
+                onClick={() => setExpandedTeamId(team.teamId)}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-bold ${expandedTeamId === team.teamId ? 'bg-[#006B55] text-white border-[#006B55]' : 'bg-white text-[#006B55] border-teal-200 hover:bg-teal-50'}`}>
+                {team.teamName}
+              </button>
+            ))}
+          </div>
+                          <div className="text-sm font-extrabold text-[#102744] mb-3">
+                            Tổng kết thành viên {t.teamName} — Tuần {weekNumber} • {standings.isLocked ? "Đã chốt" : "Dự kiến từ phiếu đã duyệt, chưa chốt"}
                           </div>
                           <div className="overflow-x-auto">
-                            <table className="w-full text-xs bg-white rounded-xl border border-slate-200">
+                            <table className="w-full text-sm bg-white rounded-xl border border-slate-200">
                               <thead>
                                 <tr className="border-b border-slate-200 text-slate-500 text-left">
                                   <th className="py-2 px-3">Học sinh</th>
+                                  <th className="py-2 px-3 text-right text-[#102744] whitespace-nowrap">{standings.isLocked ? "Điểm đã chốt" : "Điểm dự kiến"}</th>
+                                  {isTeacher && <th className="py-2 px-3">Vi phạm đã duyệt (loại, lượt, điểm trừ)</th>}
                                   <th className="py-2 px-3 text-center">Lỗi thường / ĐB</th>
                                   <th className="py-2 px-3 text-center">Vắng CP (0đ)</th>
                                   <th className="py-2 px-3 text-right">Điểm trừ</th>
-                                  <th className="py-2 px-3 text-right">Điểm cộng</th>
-                                  <th className="py-2 px-3 text-right">Điểm chính thức</th>
+                                  {showMemberSpeaking && <th className="py-2 px-3 text-center">Phát biểu (lượt / điểm)</th>}
+                                  <th className="py-2 px-3 text-right">Cộng khác</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
@@ -2543,12 +3944,12 @@ export function FlexibleTeamStandingsTab({
                                   const studentObj = students.find((s) => s.id === m.studentId || s.code === m.studentCode);
                                   return (
                                     <tr key={m.studentId} className="hover:bg-slate-50">
-                                      <td className="py-2 px-3 font-bold text-[#102744]">
+                                      <td className="py-2 px-3 font-extrabold text-[#006B55]">
                                         {studentObj && onSelectStudentProfile ? (
                                           <button
                                             type="button"
                                             onClick={() => onSelectStudentProfile(studentObj)}
-                                            className="hover:underline text-left text-[#0C9BA6]"
+                                            className="hover:underline text-left font-extrabold text-[#006B55]"
                                           >
                                             {m.studentName}
                                           </button>
@@ -2556,6 +3957,10 @@ export function FlexibleTeamStandingsTab({
                                           m.studentName
                                         )}
                                       </td>
+                                      <td className="py-2 px-3 text-right font-extrabold text-[#102744] bg-teal-50/40">
+                                        {formatFlexiblePoint(m.officialScore)}
+                                      </td>
+                                      {isTeacher && <td className="py-2 px-3 max-w-sm whitespace-normal break-words">{formatWeeklyApprovedViolations(m)}</td>}
                                       <td className="py-2 px-3 text-center">
                                         {m.commonViolationCount} /{' '}
                                         <span className={m.specialViolationCount > 0 ? 'text-rose-700 font-bold' : ''}>
@@ -2566,29 +3971,24 @@ export function FlexibleTeamStandingsTab({
                                       <td className="py-2 px-3 text-right text-rose-700">
                                         {m.approvedDeductionPoints > 0 ? `-${formatFlexiblePoint(m.approvedDeductionPoints)}` : '0'}
                                       </td>
-                                      <td className="py-2 px-3 text-right text-emerald-700">
-                                        {m.totalApprovedBonusPoints > 0 ? `+${formatFlexiblePoint(m.totalApprovedBonusPoints)}` : '0'}
-                                      </td>
-                                      <td className="py-2 px-3 text-right font-extrabold text-[#102744]">
-                                        {formatFlexiblePoint(m.officialScore)}
-                                      </td>
+                                      {showMemberSpeaking && <td className="py-2 px-3 text-center text-emerald-700">{m.speakingCount} lượt / +{formatFlexiblePoint(m.approvedSpeakingPoints)}đ</td>}
+                                      <td className="py-2 px-3 text-right text-emerald-700">+{formatFlexiblePoint(m.approvedOtherBonusPoints)}đ</td>
                                     </tr>
                                   );
                                 })}
                               </tbody>
                             </table>
                           </div>
-                        </td>
-                      </tr>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
+                          <div className="mt-3 flex flex-wrap items-center gap-4 rounded-lg bg-white border border-slate-200 p-3 text-sm">
+                            <span>Sĩ số: <strong>{t.memberCount}</strong></span>
+                            <span>Tổng điểm tổ: <strong>{formatFlexiblePoint(t.totalOfficialScore)}đ</strong></span>
+                            <span>Điểm bình quân: <strong className="text-[#0C9BA6]">{t.memberCount > 0 ? `${formatFlexiblePoint(t.averageOfficialScore)}đ` : '—'}</strong></span>
+                          </div>
+                          {!standings.isLocked && <p className="mt-2 text-xs text-amber-800">Chưa chốt tuần; không dùng bảng này để kết luận tổ đã hoàn thành nhập liệu. Còn {standings.pendingTotalCount} phiếu chưa xử lý trong bảng tính.</p>}
+                          {standings.isLocked && expandedMembers.some(m => !Array.isArray(m.approvedViolationDetails)) && <p className="mt-2 text-xs text-slate-600">Bản chốt cũ chỉ lưu tổng số lỗi và điểm. Không truy ngược phiếu hiện tại để điền tên lỗi lịch sử.</p>}
+                          <p className="mt-2 text-xs text-slate-600">Chỉ GVCN xem chi tiết tiêu chí. Khi trình chiếu, cân nhắc nội dung phù hợp để phản hồi mang tính xây dựng.</p>
+        </section>
+      ))}
       {/* Biểu đồ so sánh các tuần gần đây */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
         <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
@@ -2625,6 +4025,24 @@ export function FlexibleTeamStandingsTab({
           ))}
         </div>
       </div>
+      </>}
+      {isTeacher && <section className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-sm text-[#102744]">Tổng hợp thi đua 4 tổ theo giai đoạn</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Giai đoạn báo cáo" value={periodMode} onChange={e=>setPeriodMode(e.target.value as typeof periodMode)} className="px-3 py-2 rounded-xl border border-slate-300 text-sm">
+              <option value="month">Tháng</option><option value="semester_1">Học kỳ I</option><option value="semester_2">Học kỳ II</option><option value="academic_year">Cả năm học</option>
+            </select>
+            {periodMode==='month' && <input aria-label="Tháng báo cáo" type="month" value={periodMonth} onChange={e=>setPeriodMonth(e.target.value)} className="px-3 py-2 rounded-xl border border-slate-300 text-sm"/>}
+            <button type="button" disabled={!periodReport.validFilter} onClick={exportPeriod} className="px-3 py-2 rounded-xl bg-slate-100 border border-slate-300 text-xs font-bold disabled:opacity-40">Xuất Excel giai đoạn</button>
+          </div>
+        </div>
+        {!periodReport.validFilter ? <p className="text-sm text-amber-800">Chưa xác định được mốc học kỳ thống nhất trong lịch sử quy chế hoặc tháng chưa hợp lệ. Không tự suy diễn.</p> : <>
+          <p className="text-xs text-slate-600">{periodLabel} • {periodMode==='month'?'Thống kê phiếu đã duyệt theo ngày và tổ ghi trên phiếu. Chưa có lịch tuần học dùng chung nên không quy đổi điểm nền/điểm bình quân tháng.':'Chỉ lấy bản chốt tuần hợp lệ. Bình quân = tổng điểm / tổng lượt học sinh-tuần; không dùng sĩ số hiện tại để tính lại.'}</p>
+          <p className="text-xs text-slate-600">{periodMode==='month'?`Phiếu bị loại vì dữ liệu bất hợp lệ: ${periodReport.excludedRecords}.`:`Tuần sử dụng: ${periodReport.includedWeeks.join(', ') || 'Chưa có'} • Tuần loại (mở lại, trùng hoặc dữ liệu thiếu): ${periodReport.excludedWeeks.join(', ') || 'Không có'}.`}</p>
+          <div className="overflow-x-auto"><table className="w-full text-xs text-left whitespace-nowrap"><thead className="bg-slate-100 text-[#102744]"><tr>{['Tổ',...(periodMode==='month'?['Phiếu đã duyệt']:['Tuần có HS','Lượt HS-tuần','Tổng điểm','Bình quân']), 'Lỗi thường','Lỗi ĐB','Vắng CP','Điểm trừ','Lượt PB','Điểm PB','Cộng khác'].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{periodReport.rows.map(r=><tr key={r.teamId}><td className="p-2 font-extrabold text-[#006B55]">Tổ {r.teamId}</td>{periodMode==='month'?<td className="p-2">{r.recordCount}</td>:<><td className="p-2">{r.weeks}</td><td className="p-2">{r.memberWeeks}</td><td className="p-2">{r.weeks?formatFlexiblePoint(r.totalScore):'—'}</td><td className="p-2 font-bold">{r.averageScore===null?'—':formatFlexiblePoint(r.averageScore)}</td></>}{[r.common,r.special,r.excused,r.deduction,r.speaking,r.speakingPoints,r.otherPoints].map((v,i)=><td key={i} className="p-2">{formatFlexiblePoint(v)}</td>)}</tr>)}</tbody></table></div>
+        </>}
+      </section>}
     </div>
   );
 }
@@ -2967,16 +4385,21 @@ export function StudentFlexibleConductTab({
         {/* KHU VỰC C: ĐÓNG GÓP TÍCH CỰC */}
         <div className="rounded-2xl bg-emerald-50/60 border border-emerald-200 p-4 shadow-xs space-y-2">
           <div className="text-xs font-bold uppercase tracking-wider text-emerald-900">
-            C. Đóng góp tích cực & Điểm bình quân
+            C. Đóng góp tích cực & Điểm bình quân tuần đã chốt
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-3xl font-extrabold text-emerald-800">
-              {formatFlexiblePoint(profile.overview.averageWeeklyScore)}đ
+              {profile.overview.averageWeeklyScore === null ? '—' : `${formatFlexiblePoint(profile.overview.averageWeeklyScore)}đ`}
             </span>
             <span className="text-xs font-bold text-emerald-700">
               +{formatFlexiblePoint(profile.overview.totalSpeakingPoints + profile.overview.totalOtherBonusPoints)}đ cộng
             </span>
           </div>
+          <p className="text-[11px] text-slate-600">
+            {profile.overview.scoreBasis === 'date_range_not_week_score'
+              ? 'Chỉ thống kê phiếu theo ngày; chưa quy đổi điểm nguyên tuần.'
+              : `${profile.overview.weeksCovered} tuần có điểm đã chốt • ${profile.overview.unclosedWeeksWithRecords} tuần có phiếu nhưng chưa có điểm chốt hợp lệ. Tổng điểm chốt: ${profile.overview.weeksCovered ? formatFlexiblePoint(profile.overview.totalAccumulatedScore) + 'đ' : '—'}.`}
+          </p>
           <div className="text-xs text-slate-700 flex items-center justify-between pt-1 border-t border-emerald-200/60">
             <span>Phát biểu: <strong>{profile.overview.totalSpeakingCount} lượt</strong></span>
             <span>Việc tốt: <strong>{profile.overview.totalOtherBonusCount} lượt</strong></span>
@@ -3100,7 +4523,7 @@ export function StudentFlexibleConductTab({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-[#0C9BA6]" />
-            <span>Khu vực D — Quá trình rèn luyện theo tuần</span>
+            <span>Khu vực D — Quá trình rèn luyện theo tuần đã chốt</span>
           </h3>
           <span
             className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
@@ -3150,7 +4573,7 @@ export function StudentFlexibleConductTab({
               <span>Trợ lý AI gợi ý nhận xét quá trình rèn luyện (Tùy chọn)</span>
             </h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Chỉ tổng hợp từ số liệu đã duyệt, tuyệt đối không coi Vắng có phép là vi phạm và không tự áp đặt xếp loại thay GVCN.
+              Thống kê phiếu đã duyệt và điểm các tuần đã chốt được tách riêng; không suy diễn tuần thiếu dữ liệu hoặc tự áp đặt xếp loại thay GVCN.
             </p>
           </div>
           {geminiConnected ? (

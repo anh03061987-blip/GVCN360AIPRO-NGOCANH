@@ -1,4 +1,5 @@
 import React from 'react';
+import * as XLSX from 'xlsx';
 import {
   DollarSign,
   TrendingUp,
@@ -39,11 +40,13 @@ import {
 import { ROLES, VNEDU_SUBJECTS, WEEK_OPTIONS, normalizeSlug } from '../../constants/gvcnConstants';
 import {
   VNEDU_SEMESTERS,
+  readFinalResult, type FinalResultEntry, extractVneduSheetMatrix, parseVneduDelimitedText, type VneduMergeSpan,
   extractExtraTxFromNote,
   extractVerifiedLinkEntry,
   getRoleDisplayLabel,
   getTxOrderFromRole,
   getVneduScoreDocId,
+  getVneduSubjectLabel,
   type VneduAssessmentMode,
   type VneduColumnDescriptor,
   type VneduColumnRole,
@@ -53,6 +56,7 @@ import {
   type VneduSemester,
   type VneduVerifiedLinkStore,
 } from '../../utils/vneduScoreImport';
+import { previewFinalWorkbook, type FinalLinkCandidate } from '../../utils/vneduFinalWorkbook';
 import { StudentSearchPicker } from '../vnedu/StudentSearchPicker';
 import type {
   ClassConfig,
@@ -471,6 +475,8 @@ export function PlansAndYouthTab({
 
 // 3. NHẬP ĐIỂM EXCEL VNEDU
 interface VneduImportTabProps {
+  onSaveFinalResults: (entries:FinalResultEntry[],semester:VneduSemester)=>Promise<string>;
+  onRememberFinalLinks: (links:FinalLinkCandidate[])=>string;
   activeRoleId: string;
   classConfig: ClassConfig;
   students: StudentRecord[];
@@ -567,6 +573,8 @@ const MATCH_STATUS_META: Record<
 };
 
 export function VneduImportTab({
+  onSaveFinalResults,
+  onRememberFinalLinks,
   activeRoleId,
   classConfig,
   students,
@@ -618,6 +626,7 @@ export function VneduImportTab({
   onFileUpload,
   onConfirmImport,
 }: VneduImportTabProps) {
+  const [gradeView,setGradeView]=React.useState<'summary'|'detail'>('summary');
   const [statusFilter, setStatusFilter] = React.useState<'all' | 'changed' | VneduMatchStatus>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
   const [showIdLinkDrawer, setShowIdLinkDrawer] = React.useState(false);
@@ -916,8 +925,11 @@ export function VneduImportTab({
     return { count, byCode, extraOrdersSorted };
   }, [students, subjectScores, activeSubjectSlug, selectedVneduSemester]);
 
+  const gradeViewSwitch = <div className="flex flex-wrap gap-2"><button type="button" disabled={isImportingVnedu} onClick={()=>setGradeView('summary')} className={`px-4 py-2 rounded-xl border font-bold text-sm ${gradeView==='summary'?'bg-[#102744] text-white':'bg-white text-slate-700'}`}>Tổng hợp cuối kỳ / cả năm</button><button type="button" disabled={isImportingVnedu} onClick={()=>setGradeView('detail')} className={`px-4 py-2 rounded-xl border font-bold text-sm ${gradeView==='detail'?'bg-[#102744] text-white':'bg-white text-slate-700'}`}>Nhập điểm chi tiết từng môn (tùy chọn)</button></div>;
+  if (gradeView==='summary') return <div className="space-y-4">{gradeViewSwitch}<FinalResultsPanel students={students} subjectScores={subjectScores} classConfig={classConfig} semester={selectedVneduSemester} setSemester={setSelectedVneduSemester} canSave={activeRoleId==='gvcn'} onSave={onSaveFinalResults} busy={isImportingVnedu} links={vneduConfirmedIdLinks} onRememberLinks={onRememberFinalLinks} onManageLinks={()=>{setShowIdLinkDrawer(true);setGradeView('detail');}}/></div>;
   return (
     <div className="space-y-6">
+      {gradeViewSwitch}
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
@@ -3035,4 +3047,101 @@ export function ConfigTab({
       </form>
     </div>
   );
+}
+
+// GRADE-SUMMARY-01: one grid for the whole class, one selected reporting period.
+export function FinalResultsPanel({students,subjectScores,classConfig,semester,setSemester,canSave,onSave,busy,links,onRememberLinks,onManageLinks}: {
+  students:StudentRecord[]; subjectScores:Record<string,SubjectScoreRecord>; classConfig:ClassConfig;
+  semester:VneduSemester; setSemester:(s:VneduSemester)=>void; canSave:boolean; busy:boolean;
+  onSave:(entries:FinalResultEntry[],semester:VneduSemester)=>Promise<string>;
+  links:VneduVerifiedLinkStore; onRememberLinks:(links:FinalLinkCandidate[])=>string; onManageLinks:()=>void;
+}) {
+  const subjects=React.useMemo(()=>Array.from(new Set<string>([...VNEDU_SUBJECTS,classConfig.subject,'Giáo dục thể chất','Hoạt động trải nghiệm, hướng nghiệp','Nội dung giáo dục địa phương','Âm nhạc','Mĩ thuật','Giáo dục công dân'].filter(Boolean))),[classConfig.subject]);
+  const [hidden,setHidden]=React.useState<string[]>([]);
+  const [raw,setRaw]=React.useState('');
+  const [message,setMessage]=React.useState('');
+  const [review,setReview]=React.useState(false);
+  const [importMode,setImportMode]=React.useState<'results'|'links'>('results');
+  const [source,setSource]=React.useState<{name:string; workbook:XLSX.WorkBook; sheet:string}|null>(null);
+  const [fileMatrix,setFileMatrix]=React.useState<{matrix:string[][];merges:VneduMergeSpan[]}|null>(null);
+  const [resolutions,setResolutions]=React.useState<Record<string,string>>({});
+  const [reading,setReading]=React.useState(false);
+  const uploadRef=React.useRef<HTMLInputElement>(null);
+  const clearImport=()=>{setRaw('');setSource(null);setFileMatrix(null);setResolutions({});setReview(false);setMessage('');if(uploadRef.current)uploadRef.current.value='';};
+  const selectSheet=(name:string,workbook:XLSX.WorkBook,sheet:string)=>{
+    const ws=workbook.Sheets[sheet];
+    if(!ws?.['!ref'])throw new Error('Sheet trống.');
+    const range=XLSX.utils.decode_range(ws['!ref']);
+    if(range.e.r-range.s.r+1>3000||range.e.c-range.s.c+1>300)throw new Error('Tệp vượt giới hạn 3.000 dòng / 300 cột.');
+    setFileMatrix(extractVneduSheetMatrix(workbook,sheet));setSource({name,workbook,sheet});setRaw('');setResolutions({});setReview(false);setMessage('');
+  };
+  const upload=async(event:React.ChangeEvent<HTMLInputElement>)=>{
+    const file=event.target.files?.[0];event.target.value='';if(!file||busy||reading||!canSave)return;
+    clearImport();setReading(true);
+    try{
+      if(!/\.(xlsx|xls|csv)$/i.test(file.name)||file.size>10*1024*1024)throw new Error('Chọn Excel (.xlsx/.xls) hoặc CSV tối đa 10 MB.');
+      const workbook=/\.csv$/i.test(file.name)?XLSX.read(await file.text(),{type:'string',raw:true}):XLSX.read(await file.arrayBuffer(),{type:'array',cellDates:false,cellText:true,cellNF:true,codepage:65001});
+      if(!workbook.SheetNames.length)throw new Error('Không tìm thấy sheet.');
+      const first=workbook.SheetNames.find(n=>!!workbook.Sheets[n]?.['!ref'])||workbook.SheetNames[0];
+      setSource({name:file.name,workbook,sheet:first});
+      selectSheet(file.name,workbook,first);
+    }catch(e){setMessage(e instanceof Error?e.message:'Không đọc được tệp.');}
+    finally{setReading(false);}
+  };
+  const visible=subjects.filter(s=>!hidden.includes(s));
+  const slug=(s:string)=>normalizeSlug(s,'toan').slice(0,60);
+  const parsed=React.useMemo(()=>previewFinalWorkbook(fileMatrix?.matrix??(raw.trim()?parseVneduDelimitedText(raw):[]),fileMatrix?.merges??[],subjects,students,subjectScores,semester,slug,links,classConfig,resolutions,importMode),[raw,fileMatrix,subjects,students,subjectScores,semester,links,classConfig,resolutions,importMode]);
+  const hasSource=!!source||!!raw.trim();
+  const previewValues=React.useMemo(()=>new Map(parsed.entries.map(e=>[e.docId,e.value])),[parsed.entries]);
+  // Any change in source, roster, link table or scores requires a fresh review.
+  React.useEffect(()=>setReview(false),[raw,fileMatrix,students,subjectScores,semester,links,resolutions,importMode]);
+  const cell=(st:StudentRecord,sub:string)=>{const sc=subjectScores[getVneduScoreDocId(st.code,slug(sub),semester)];return readFinalResult(sc&&sc.code===st.code&&sc.subject===getVneduSubjectLabel(sub,semester)?sc:null);};
+  const exportGrid=(template:boolean)=>{
+    const rows=[['Mã HS','Họ và tên',...visible],...students.map(st=>[st.code,st.fullName,...visible.map(sub=>{const r=cell(st,sub);return template?'':r.value===null?'':r.confirmed?r.value:`${r.value} (chưa xác nhận)`;})])];
+    const ws=XLSX.utils.aoa_to_sheet(rows); ws['!cols']=[{wch:18},{wch:28},...visible.map(()=>({wch:18}))];
+    const wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,template?'Mau nhap':'Tong hop'); XLSX.writeFile(wb,`${template?'Mau_nhap':'Tong_hop'}_${classConfig.className}_${semester.replace(/\s/g,'_')}.xlsx`);
+  };
+  return <section className="space-y-4">
+    <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+      <h2 className="text-xl font-extrabold text-[#102744]">Tổng hợp kết quả học tập — {classConfig.className}</h2>
+      <p className="text-sm text-slate-600">Chỉ cập nhật điểm trung bình môn hoặc Đạt / Chưa đạt của kỳ được chọn. Không phải nhập lại TX, GK, CK. Kết quả thi đua và đánh giá rèn luyện không tự thay đổi.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label="Giai đoạn" value={semester} disabled={busy||reading} onChange={e=>{setSemester(e.target.value as VneduSemester);clearImport();}} className="border rounded-lg px-3 py-2 font-bold">{VNEDU_SEMESTERS.map(s=><option key={s}>{s}</option>)}</select>
+        <button type="button" disabled={busy||!visible.length} onClick={()=>exportGrid(true)} className="rounded-lg border px-3 py-2 font-bold text-teal-800">Tải mẫu Excel</button>
+        <button type="button" disabled={busy||!visible.length} onClick={()=>exportGrid(false)} className="rounded-lg bg-[#006B55] text-white px-3 py-2 font-bold">Xuất bảng tổng hợp</button>
+      </div>
+      <details><summary className="cursor-pointer font-bold text-teal-800 text-sm">Chọn các môn lớp đang học (chỉ lọc hiển thị và mẫu)</summary><div className="flex flex-wrap gap-3 mt-2">{subjects.map(s=><label className="text-sm" key={s}><input type="checkbox" checked={!hidden.includes(s)} onChange={e=>setHidden(old=>e.target.checked?old.filter(x=>x!==s):[...old,s])}/> {s}</label>)}</div></details>
+    </div>
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+      <h3 className="font-bold text-[#102744]">Nhập bảng tổng hợp từ vnEdu — {semester}</h3>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Mục đích nhập tệp">
+        <button type="button" disabled={busy||reading} aria-pressed={importMode==='results'} onClick={()=>{setImportMode('results');setReview(false);setMessage('');}} className={`border rounded-lg px-3 py-2 text-sm font-bold ${importMode==='results'?'bg-[#102744] text-white':'bg-white text-slate-700'}`}>Nhập kết quả học tập</button>
+        <button type="button" disabled={busy||reading} aria-pressed={importMode==='links'} onClick={()=>{setImportMode('links');setReview(false);setMessage('');}} className={`border rounded-lg px-3 py-2 text-sm font-bold ${importMode==='links'?'bg-[#102744] text-white':'bg-white text-slate-700'}`}>Chỉ liên kết mã vnEdu (không cần điểm)</button>
+      </div>
+      {importMode==='links'&&<div className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900"><p className="font-bold">Liên kết mã trước kỳ tổng kết</p><p>Tải file danh sách lớp hoặc bảng điểm xuất từ vnEdu có Mã HS và Họ tên. Chỉ đối chiếu hồ sơ, bỏ qua mọi cột điểm. Không tạo hay sửa bảng điểm.</p></div>}
+      {importMode==='results'&&<p className="text-sm text-slate-600">Chọn đúng học kỳ/cả năm, tải bảng tổng hợp các môn từ vnEdu rồi tải tệp lên đây. App tự nhận diện cột môn và đối chiếu mã HS, họ tên. Ô trống không ghi đè điểm đã lưu. Tệp chỉ được đọc trên thiết bị; chưa lưu điểm cho đến khi cô/thầy xác nhận.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <input ref={uploadRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" aria-label="Tệp bảng tổng hợp vnEdu" onChange={upload}/>
+        <button type="button" disabled={busy||reading||!canSave} onClick={()=>uploadRef.current?.click()} className="flex items-center gap-2 bg-[#006B55] text-white font-bold px-4 py-2 rounded-lg disabled:opacity-50"><Upload size={16}/>{reading?'Đang đọc tệp…':'Tải lên tệp Excel / CSV'}</button>
+        <button type="button" disabled={busy||reading} onClick={()=>{if(!hasSource||window.confirm('Chuyển sang quản lý mã vnEdu? Bản nhập chưa lưu sẽ bị hủy.'))onManageLinks();}} className="flex items-center gap-2 border rounded-lg px-3 py-2 font-bold text-teal-800"><Link2 size={16}/>Liên kết mã vnEdu ({Object.keys(links).length})</button>
+        {hasSource&&<button type="button" disabled={busy||reading} onClick={clearImport} className="border rounded-lg px-3 py-2 text-sm font-bold">Hủy bản nhập</button>}
+      </div>
+      <p className="text-xs text-slate-500">Dùng chung bảng liên kết với nhập từng môn, lưu theo tài khoản/lớp trên trình duyệt này. Không kết nối trực tiếp tài khoản vnEdu.</p>
+      {source&&<div className="flex flex-wrap items-center gap-2 text-sm rounded-lg bg-slate-50 p-2"><FileSpreadsheet size={16}/><span className="font-semibold break-all">{source.name}</span><label>Sheet: <select className="border rounded p-1" disabled={busy||reading} value={source.sheet} onChange={e=>{try{selectSheet(source.name,source.workbook,e.target.value);}catch(err){setFileMatrix(null);setResolutions({});setReview(false);setSource({...source,sheet:e.target.value});setMessage(err instanceof Error?err.message:'Không đọc được sheet.');}}}>{source.workbook.SheetNames.map(n=><option key={n}>{n}</option>)}</select></label></div>}
+      {!source&&<details><summary className="cursor-pointer text-sm font-semibold text-teal-800">Hoặc dán bảng điểm từ Excel</summary><textarea disabled={busy||reading||!canSave} value={raw} onChange={e=>{setRaw(e.target.value);setResolutions({});setReview(false);setMessage('');}} rows={5} className="w-full border border-slate-300 rounded-xl p-3 mt-2 text-xs font-mono" placeholder={'Mã HS\tHọ và tên\tToán\tNgữ văn\tGiáo dục thể chất'}/></details>}
+      {hasSource&&parsed.mappings.length>0&&<details open><summary className="cursor-pointer text-sm font-bold text-teal-800">Đã nhận diện {parsed.mappings.length} môn</summary><div className="flex flex-wrap gap-2 mt-2">{parsed.mappings.map(m=><span key={m.column} className="rounded border border-teal-200 bg-teal-50 px-2 py-1 text-xs">{m.label} → {m.subject}</span>)}</div></details>}
+      {hasSource&&parsed.pending.length>0&&<div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm space-y-2"><p className="font-bold">Cần cô/thầy xác minh {parsed.pending.length} mã vnEdu chưa liên kết</p><p>Chỉ đề xuất hồ sơ trùng họ tên; không tự ghép theo tên hoặc STT. Chọn hồ sơ đúng theo mã/hồ sơ gốc.</p>{parsed.pending.map(p=><div key={p.code} className="flex flex-wrap items-center gap-2"><span>{p.name} — {p.code}</span><select aria-label={'Xác minh mã '+p.code} disabled={busy||reading||!canSave} value="" onChange={e=>{const id=e.target.value;if(id&&window.confirm('Xác nhận mã vnEdu '+p.code+' thuộc hồ sơ đã chọn?'))setResolutions(old=>({...old,[p.code]:id}));}} className="border rounded px-2 py-1"><option value="">Chọn hồ sơ đúng</option>{p.candidates.map(st=><option key={st.id} value={st.id}>{st.fullName} — {st.code}{st.dob?' — '+st.dob:''}</option>)}</select></div>)}</div>}
+      {hasSource&&parsed.errors.length>0&&<div role="alert" className="text-rose-800 text-sm">{parsed.errors.slice(0,12).map((e,i)=><div key={i}>{e}</div>)}{parsed.errors.length>12&&<div>… còn {parsed.errors.length-12} lỗi.</div>}</div>}
+      {importMode==='links'&&hasSource&&!parsed.pending.length&&!parsed.errors.length&&parsed.matchedCount>0&&<p role="status" className="text-sm font-bold text-teal-800">Đã đối chiếu {parsed.matchedCount} hồ sơ. {parsed.candidates.length? `Có ${parsed.candidates.length} mã mới chờ ghi nhớ.`:'Mọi mã trong tệp đã được liên kết.'} Không có điểm nào được nhập.</p>}
+      {hasSource&&!parsed.pending.length&&!parsed.errors.length&&parsed.candidates.length>0&&<details open={importMode==='links'?true:undefined}><summary className="cursor-pointer font-bold text-sm text-teal-800">Đối chiếu và ghi nhớ {parsed.candidates.length} mã vnEdu mới (tùy chọn)</summary><div className="max-h-52 overflow-auto my-2 text-sm">{parsed.candidates.map(c=><div key={c.vneduCode} className="border-b py-1">{c.vneduCode} → {c.studentName}</div>)}</div><button disabled={!canSave||busy||reading} type="button" className="rounded-lg border px-3 py-2 font-bold text-teal-800" onClick={()=>{if(!window.confirm('Ghi nhớ các mã đã đối chiếu cho lớp này trên trình duyệt? Không lưu điểm.'))return;try{setMessage(onRememberLinks(parsed.candidates));}catch(e){setMessage(e instanceof Error?e.message:'Không ghi nhớ được mã.');}}}>Lưu liên kết mã đã đối chiếu</button></details>}
+      {importMode==='results'&&parsed.entries.length>0&&<><p className="text-sm font-bold text-teal-800">{parsed.entries.length} ô hợp lệ của {new Set(parsed.entries.map(e=>e.studentId)).size} học sinh. Các ô màu xanh nhạt ở bảng dưới là dữ liệu xem trước, chưa lưu.</p><button type="button" disabled={busy||reading} className="border rounded-lg px-3 py-2 font-bold" onClick={()=>setReview(v=>!v)}>{review?'Đóng đối chiếu':'Xem trước thay đổi'}</button></>}
+      {importMode==='results'&&review&&parsed.entries.length>0&&<><div className="max-h-80 overflow-auto border rounded-lg"><table className="w-full text-xs"><thead className="bg-slate-100"><tr>{['Học sinh','Môn','Kết quả cũ','Kết quả nhập'].map(x=><th key={x} className="p-2 text-left">{x}</th>)}</tr></thead><tbody>{parsed.entries.map(e=><tr key={e.docId} className="border-t"><td className="p-2 font-bold text-[#006B55]">{e.fullName}</td><td className="p-2">{e.subject}</td><td className="p-2">{readFinalResult(subjectScores[e.docId]).value??'—'}</td><td className="p-2 font-bold">{e.value}</td></tr>)}</tbody></table></div><button type="button" disabled={busy||reading||!canSave} className="bg-[#006B55] text-white font-bold px-4 py-2 rounded-lg disabled:opacity-50" onClick={async()=>{if(!window.confirm(`Xác nhận đã kiểm tra đúng tệp, lớp và kỳ ${semester}; cập nhật ${parsed.entries.length} kết quả cho lớp ${classConfig.className}? Điểm chi tiết giữ nguyên.`))return;setReview(false);try{const msg=await onSave(parsed.entries,semester);clearImport();setMessage(msg);}catch(e){setMessage(e instanceof Error?e.message:'Chưa lưu được. Kiểm tra lại dữ liệu.');}}}>{busy?'Đang lưu…':'Xác nhận cập nhật kết quả'}</button></>}
+      {message&&<p role="status" className="text-sm font-semibold text-slate-800">{message}</p>}
+    </div>
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2">
+      <h3 className="font-bold text-[#102744]">Bảng tổng hợp {semester} — {students.length} hồ sơ</h3>
+      <p className="text-xs text-slate-600">Dấu *: điểm trung bình đã lưu từ chức năng chi tiết, chưa xác nhận là kết quả tổng kết. Dấu —: chưa có dữ liệu. Ô xanh nhạt: xem trước, chưa lưu. Danh sách giữ cả hồ sơ lịch sử; không tự loại học sinh nghỉ học.</p>
+      <div className="overflow-auto max-h-[70vh]"><table className="min-w-full text-xs whitespace-nowrap"><thead className="sticky top-0 bg-[#102744] text-white"><tr><th className="p-2">STT</th><th className="p-2 text-left sticky left-0 bg-[#102744]">Họ và tên</th>{visible.map(s=><th className="p-2 max-w-32 whitespace-normal" key={s}>{s}</th>)}</tr></thead><tbody>{students.map((st,i)=><tr key={st.id} className="border-b border-slate-100"><td className="p-2 text-center">{i+1}</td><td className="p-2 font-extrabold text-[#006B55] sticky left-0 bg-white">{st.fullName}</td>{visible.map(s=>{const r=cell(st,s);const preview=previewValues.get(getVneduScoreDocId(st.code,slug(s),semester));return <td key={s} className={`p-2 text-center ${preview!==undefined?'bg-teal-50 font-bold text-teal-800':''}`} title={preview!==undefined?'Xem trước, chưa lưu':undefined}>{preview!==undefined?preview:r.value===null?'—':`${r.value}${r.confirmed?'':' *'}`}</td>;})}</tr>)}</tbody></table></div>
+    </div>
+  </section>;
 }

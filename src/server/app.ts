@@ -1,3 +1,5 @@
+import { isSuspectedDuplicate, type DuplicateEvent } from '../utils/flexibleDuplicate.js';
+import { randomUUID } from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -2954,7 +2956,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     'Nhiệm vụ DUY NHẤT của bạn là soạn NHẬN XÉT HỌC BẠ cho 01 học sinh cụ thể dựa HOÀN TOÀN trên minh chứng đã xác thực do GVCN cung cấp.',
     'QUY TẮC BẮT BUỘC:',
     '1. Tuyệt đối KHÔNG bịa đặt điểm số, giải thưởng, thành tích, sự việc hay phẩm chất không có trong minh chứng.',
-    '2. Tách bạch tuyệt đối Thi đua tuần nội bộ (A/B/C) với Xếp loại Rèn luyện chính thức theo Thông tư 22 (Tốt / Khá / Đạt / Chưa đạt). KHÔNG BAO GIỜ viết "rèn luyện loại A/B/C" hoặc tự suy ra xếp loại chính thức nếu GVCN chưa xác nhận.',
+    '2. Tách bạch tuyệt đối Thi đua tuần nội bộ (A/B/C hoặc điểm 360) với Xếp loại Rèn luyện chính thức theo Thông tư 22 (Tốt / Khá / Đạt / Chưa đạt). Chỉ dùng phương thức và kết quả đã chốt có trong minh chứng; không quy đổi giữa A/B/C và 360, không suy ra số liệu thiếu, không tự suy ra xếp loại chính thức nếu GVCN chưa xác nhận. Khi chỉnh sửa bản nháp, không duy trì số liệu thi đua không còn căn cứ trong minh chứng hiện tại.',
     '3. Bố cục chuẩn sư phạm: Ưu điểm có căn cứ -> Nội dung cần cải thiện (chỉ nêu nếu có minh chứng thực tế) -> Định hướng tích cực, phù hợp.',
     '4. Mở đầu bằng "Em..." (trừ khi mẫu riêng của trường yêu cầu khác). Ngôn ngữ tiếng Việt trong sáng, tự nhiên, nhân văn, không dán nhãn ("cá biệt", "lười biếng", "vô kỷ luật", "yếu kém", "hư hỏng").',
     '5. Không ghi tên AI, không ghi mã học sinh/mã MOET/mã kỹ thuật, không ghi số điện thoại, không nhắc tới học sinh khác, không đưa phản ánh chưa xác minh (pending_verification) thành kết luận học bạ.',
@@ -2968,7 +2970,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
     'QUY TẮC BẮT BUỘC:',
     '1. Bắt đầu bằng lời xưng hô tôn trọng theo đúng mẫu GVCN chọn (mặc định "Kính gửi quý phụ huynh...").',
     '2. Giọng điệu tôn trọng, đồng hành, xây dựng; TUYỆT ĐỐI KHÔNG đổ lỗi phụ huynh, không miệt thị hay dán nhãn học sinh ("lười biếng", "cá biệt", "vô kỷ luật", "gia đình buông lỏng"...).',
-    '3. Tuyệt đối KHÔNG bịa sự việc, điểm số hay thành tích ngoài minh chứng. Chỉ đề cập đúng 01 học sinh đang chọn, KHÔNG nhắc tên hay thông tin của học sinh khác.',
+    '3. Tuyệt đối KHÔNG bịa sự việc, điểm số hay thành tích ngoài minh chứng. Chỉ đề cập đúng 01 học sinh đang chọn, KHÔNG nhắc tên hay thông tin của học sinh khác. Chỉ dùng kết quả thi đua nội bộ đã chốt theo phương thức trong minh chứng (A/B/C hoặc 360); không quy đổi thành mức rèn luyện chính thức hoặc giữ số liệu không còn căn cứ.',
     '4. ĐẶC BIỆT QUAN TRỌNG VỚI THÔNG TIN CHƯA XÁC MINH (incidentStatus = pending_verification hoặc mục đích xác minh thông tin): TUYỆT ĐỐI KHÔNG khẳng định học sinh đã vi phạm hay quy kết lỗi; chỉ trình bày trung lập rằng GVCN đang tìm hiểu/xác minh thêm và mong trao đổi phối hợp cùng gia đình.',
     '5. Không đưa số điện thoại, không ghi nhãn AI/mã hệ thống/mã MOET. Kết thúc lịch sự, mở ra hướng phối hợp cụ thể.',
     '6. Nếu học sinh có hoàn cảnh khó khăn, giữ sự tế nhị, tôn trọng riêng tư, tránh thương hại, tập trung trân trọng nỗ lực và đề nghị đồng hành.',
@@ -3456,10 +3458,27 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
   // ============================================================================
   // FLEXIBLE EMULATION SERVER-ENFORCED SUBMISSION & AI CONDUCT ANALYSIS ROUTES
   // ============================================================================
-  const recentFlexibleIdempotencyMap = new Map<string, { createdIds: string[]; ts: number }>();
 
   app.post('/api/flexible-emulation/submit', async (req: AuthenticatedRequest, res) => {
+    const requestId = randomUUID();
+    const startedAt = Date.now();
+    let stage = 'auth';
+    const log = (event: string, detail: Record<string, unknown> = {}) =>
+      console.log(`[${event}]`, { requestId, stage, ...detail });
+    // Log only safe structured upstream status, not raw Firestore error bodies or credentials.
+    const logFirestoreFailure = async (event: string, response: globalThis.Response) => {
+      let upstreamCode = 'UNKNOWN';
+      try {
+        const payload = await response.json() as { error?: { status?: unknown } };
+        const code = payload.error?.status;
+        if (typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code)) upstreamCode = code;
+      } catch { /* non-JSON upstream response */ }
+      log(event, { httpStatus: response.status, upstreamCode, contentType: response.headers.get('content-type') });
+    };
+    res.on('finish', () => log('FLEX_SUBMIT_RESPONSE', { httpStatus: res.statusCode, elapsedMs: Date.now() - startedAt }));
+    res.on('close', () => { if (!res.writableFinished) log('FLEX_SUBMIT_CONNECTION_CLOSED', { elapsedMs: Date.now() - startedAt }); });
     try {
+      log('FLEX_SUBMIT_REQUEST_RECEIVED', { hasAuth: Boolean(req.headers.authorization || req.headers['x-firebase-auth']) });
       const rawCustomHeader = req.headers['x-firebase-auth'];
       const customHeader = Array.isArray(rawCustomHeader)
         ? rawCustomHeader[0] || ''
@@ -3498,6 +3517,8 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
 
       const email = (decoded.email || '').trim().toLowerCase();
       const isOfficer = email.endsWith(`@${OFFICER_AUTH_DOMAIN}`);
+      log('FLEX_SUBMIT_AUTH_OK', { isOfficer });
+      stage = 'permission';
 
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
         res.status(400).json({
@@ -3610,21 +3631,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         return;
       }
 
-      // Check in-memory idempotency cache (cleanup entries older than 10 minutes)
-      const idemCompositeKey = `${decoded.uid}:${idempotencyKey}`;
       const nowMs = Date.now();
-      for (const [k, v] of recentFlexibleIdempotencyMap.entries()) {
-        if (nowMs - v.ts > 600_000) recentFlexibleIdempotencyMap.delete(k);
-      }
-      const cachedBatch = recentFlexibleIdempotencyMap.get(idemCompositeKey);
-      if (cachedBatch) {
-        res.json({
-          ok: true,
-          deduplicated: true,
-          createdIds: cachedBatch.createdIds,
-        });
-        return;
-      }
 
       const baseUrl = getFirestoreDocumentsBaseUrl();
       const fsHeaders = {
@@ -3672,10 +3679,10 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         const officerRoles = (mf.roles?.arrayValue?.values || [])
           .map((v) => v.stringValue || '')
           .filter(Boolean);
-        const teamLeaderRole = officerRoles.find((r) => r.startsWith('to_truong_'));
         const assignedTeam = Number(mf.assignedTeam?.integerValue ?? mf.assignedTeam?.doubleValue ?? 0);
+        const teamLeaderRole = `to_truong_${assignedTeam}`;
 
-        if (!isActive || !teamLeaderRole || assignedTeam < 1) {
+        if (!isActive || !Number.isInteger(assignedTeam) || assignedTeam < 1 || assignedTeam > 4 || !officerRoles.includes(teamLeaderRole)) {
           res.status(403).json({
             ok: false,
             code: 'TEAM_LEADER_ROLE_REQUIRED',
@@ -3722,7 +3729,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
           );
           if (fallbackResp.ok) {
             studentResp = fallbackResp;
-            verifiedStudentCode = verifiedStudentId.slice(0, 40);
+            verifiedStudentCode = verifiedStudentId;
           }
         }
         if (!studentResp.ok) {
@@ -3751,6 +3758,12 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         if (stDoc.fields?.fullName?.stringValue) {
           verifiedStudentName = stDoc.fields.fullName.stringValue.slice(0, 150);
         }
+        // Canonical document ID from the authorized student lookup; no unverified alias.
+        if (!SAFE_DOC_ID_REGEX.test(verifiedStudentCode) || verifiedStudentCode.length > 40) {
+          res.status(400).json({ ok: false, code: 'INVALID_CANONICAL_STUDENT', error: 'Mã hồ sơ học sinh không hợp lệ. Báo GVCN kiểm tra danh sách.' });
+          return;
+        }
+        verifiedStudentId = verifiedStudentCode;
       } else {
         // Teacher path: verify emailVerified + approval + class ownership
         if (decoded.email_verified !== true) {
@@ -3807,6 +3820,9 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         submittedByRole = 'gvcn';
       }
 
+            log('FLEX_SUBMIT_PERMISSION_OK', { teamId: verifiedTeamId, role: submittedByRole });
+      log('FLEX_RECOVERY_PERMISSION_OK', { teamId: verifiedTeamId });
+      stage = 'prepare';
       const safeWeekNum = Math.max(1, Math.min(35, Number.isInteger(rawWeekNum) ? rawWeekNum : 1));
       const safeWeekId = `week_${safeWeekNum}`;
       const safeWeekLabel = String(body.weekLabel || `Tuần ${safeWeekNum}`).slice(0, 40);
@@ -3854,7 +3870,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         const recordStatus =
           it.needsConfirmation === true ? 'needs_confirmation' : 'pending';
 
-        const safeSource =
+        const safeSource = isOfficer ? 'team_leader_entry' :
           it.source === 'team_leader_entry' ||
           it.source === 'teacher_entry' ||
           it.source === 'attendance_sync' ||
@@ -3863,7 +3879,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
             : isOfficer
               ? 'team_leader_entry'
               : 'teacher_entry';
-        const safeAttendanceRefId = String(it.attendanceRefId || '').trim().slice(0, 128);
+        const safeAttendanceRefId = isOfficer ? '' : String(it.attendanceRefId || '').trim().slice(0, 128);
         const safeNeedsReconciliation = it.needsReconciliation === true;
 
         const fields: Record<string, unknown> = {
@@ -3942,46 +3958,117 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         return;
       }
 
-      const commitResp = await fetchWithTimeout(
-        `${baseUrl}:commit`,
-        {
-          method: 'POST',
-          headers: fsHeaders,
-          body: JSON.stringify({ writes }),
-        },
-        DEFAULT_FIRESTORE_REST_TIMEOUT_MS
-      );
-
-      if (!commitResp.ok) {
-        const errBodyText = await commitResp.text().catch(() => '');
-        // 409 ALREADY_EXISTS (hoặc lỗi ALREADY_EXISTS) nghĩa là cùng idempotencyKey đã được lưu trước đó
-        if (
-          commitResp.status === 409 ||
-          /ALREADY_EXISTS|already exists/i.test(errBodyText)
-        ) {
-          recentFlexibleIdempotencyMap.set(idemCompositeKey, { createdIds, ts: nowMs });
+      stage = 'runQuery';
+      log('FLEX_DUPLICATE_CHECK_START');
+      const parentPath = `users/${verifiedOwnerUid}/workspaces/${verifiedWorkspaceId}`;
+      const qResp = await fetchWithTimeout(`${baseUrl}/${parentPath}:runQuery`, {
+        method: 'POST', headers: fsHeaders,
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'flexible_emulation_records' }],
+            where: { fieldFilter: isOfficer ? {
+              field: { fieldPath: 'teamId' }, op: 'EQUAL', value: { integerValue: String(verifiedTeamId) },
+            } : {
+              field: { fieldPath: 'studentCode' }, op: 'EQUAL', value: { stringValue: verifiedStudentCode },
+            } },
+          },
+        }),
+      }, DEFAULT_FIRESTORE_REST_TIMEOUT_MS);
+      if (!qResp.ok) {
+        await logFirestoreFailure('FLEX_READ_PROBE_ERROR', qResp);
+        res.status(qResp.status === 403 ? 403 : 503).json({ ok: false, code: 'FLEX_DUPLICATE_CHECK_FAILED', error: 'Không kiểm tra được phiếu trùng trên máy chủ. Chưa gửi phiếu; vui lòng thử lại hoặc báo GVCN.' });
+        return;
+      }
+      log('FLEX_READ_PROBE_OK');
+            type FsValue = { stringValue?: string; integerValue?: string; doubleValue?: number; booleanValue?: boolean };
+      type FsDoc = { name: string; fields: Record<string, FsValue> };
+      const rows = await qResp.json() as Array<{ document?: FsDoc }>;
+      const previous = rows.flatMap(r => r.document ? [r.document] : []);
+      log('FLEX_DUPLICATE_CHECK_OK', { rowCount: previous.length });
+      stage = 'compare';
+      try {
+        const inputDocs = writes.map(w => w.update as FsDoc);
+        const value = (d: FsDoc, k: string) => {
+          const f = d.fields?.[k];
+          if (!f) return '';
+          if (typeof f === 'object') {
+            return String(f.stringValue ?? f.integerValue ?? f.doubleValue ?? f.booleanValue ?? '');
+          }
+          return String(f);
+        };
+        const event = (d: FsDoc): DuplicateEvent => ({ studentId: value(d, 'studentId'), studentCode: value(d, 'studentCode'), eventDate: value(d, 'eventDate'), subjectOrPeriod: value(d, 'subjectOrPeriod'), eventType: value(d, 'eventType'), originalContent: value(d, 'originalContent'), status: value(d, 'status'), categoryId: value(d, 'categoryId') });
+        const getDocId = (name: string) => (name ? name.split('/').pop() || '' : '');
+        const sameIds = inputDocs.map(d => previous.find(old => getDocId(old.name) === getDocId(d.name)));
+        const replayFields = ['submittedByUid', 'idempotencyKey', 'studentCode', 'studentId', 'eventDate', 'subjectOrPeriod', 'originalContent', 'quantity'];
+        const matchesAllReplay = sameIds.every((old, i) => {
+          if (!old) return false;
+          return replayFields.every(k => {
+            const v1 = value(old, k);
+            const v2 = value(inputDocs[i], k);
+            const m = v1 === v2;
+            if (!m) log('REPLAY_MISMATCH', { field: k });
+            return m;
+          });
+        });
+        if (matchesAllReplay) {
+          log('FLEX_SUBMIT_REPLAY_OK', { count: createdIds.length });
           res.json({ ok: true, deduplicated: true, createdIds });
           return;
         }
-        res.status(commitResp.status === 403 ? 403 : 502).json({
-          ok: false,
-          code: commitResp.status === 403 ? 'TEAM_SCOPE_FORBIDDEN' : 'FIRESTORE_COMMIT_FAILED',
-          error:
-            commitResp.status === 403
-              ? 'Không có quyền ghi dữ liệu thi đua ngoài phạm vi được phân công.'
-              : `Không thể lưu bản ghi thi đua lên Firestore (HTTP ${commitResp.status}).`,
-        });
+        if (sameIds.some(Boolean)) {
+          res.status(409).json({ ok: false, code: 'FLEX_REQUEST_CONFLICT', error: 'Mã lần gửi đã tồn tại với nội dung khác. Chưa tạo phiếu mới.' });
+          return;
+        }
+        const suspect = inputDocs.some((d, i) => previous.some(old => isSuspectedDuplicate(event(d), event(old))) || inputDocs.slice(0, i).some(old => isSuspectedDuplicate(event(d), event(old))));
+        log('FLEX_DUPLICATE_CHECK_RESULT', { suspect });
+        if (suspect) {
+          res.status(409).json({ ok: false, code: 'FLEX_DUPLICATE_SUSPECTED', error: 'Nghi trùng sự việc: đã có ghi nhận tương tự cho học sinh và ngày này hoặc trùng ngay trong lần nhập. Chưa tạo phiếu. Hãy đối chiếu, ghi rõ buổi/tiết nếu là sự việc khác; nếu phiếu cũ thiếu thời điểm, cần GVCN xác minh trước.' });
+          return;
+        }
+        stage = 'commit';
+        log('FLEX_COMMIT_START', { count: writes.length });
+        const commitResp = await fetchWithTimeout(`${baseUrl}:commit`, {
+          method: 'POST', headers: fsHeaders, body: JSON.stringify({ writes }),
+        }, DEFAULT_FIRESTORE_REST_TIMEOUT_MS);
+        if (!commitResp.ok) {
+          await logFirestoreFailure('FLEX_COMMIT_ERROR', commitResp);
+          const conflict = commitResp.status === 409 || commitResp.status === 412;
+          res.status(conflict ? 409 : commitResp.status === 403 ? 403 : 502).json({ ok: false, code: conflict ? 'FLEX_RETRY_CONFLICT' : 'FIRESTORE_COMMIT_FAILED', error: conflict ? 'Có thay đổi đồng thời. Hãy thử gửi lại để kiểm tra dữ liệu trên máy chủ.' : commitResp.status === 403 ? 'Firestore từ chối quyền ghi phiếu (COMMIT_403). Báo GVCN đối chiếu Rules của cơ sở dữ liệu đang sử dụng. Không tạo lại mã lần gửi.' : 'Không xác nhận được lưu phiếu trên máy chủ. Hãy thử lại cùng nội dung.' });
+          return;
+        }
+        log('FLEX_SUBMIT_COMMIT_OK', { createdCount: createdIds.length });
+        log('FLEX_RECOVERY_COMMIT_OK', { createdCount: createdIds.length });
+        stage = 'verify';
+        // Commit acknowledged. Read using the same Firebase ID token, never admin bypass.
+        // A failed verification retains the request ID for a safe retry; never write again here.
+        const readbacks = await Promise.all(inputDocs.map(async expected => {
+          const id = getDocId(expected.name);
+          const response = await fetchWithTimeout(`${baseUrl}/${parentPath}/flexible_emulation_records/${encodeURIComponent(id)}`, {
+            method: 'GET', headers: fsHeaders,
+          }, DEFAULT_FIRESTORE_REST_TIMEOUT_MS);
+          if (!response.ok) return false;
+          const actual = await response.json() as FsDoc;
+          const actualFields = actual.fields as Record<string, FsValue & { timestampValue?: string }>;
+          return replayFields.every(k => value(actual, k) === value(expected, k)) &&
+            value(actual, 'ownerUid') === verifiedOwnerUid &&
+            value(actual, 'workspaceId') === verifiedWorkspaceId &&
+            value(actual, 'teamId') === String(verifiedTeamId) &&
+            Boolean(actualFields?.createdAt?.timestampValue && actualFields?.updatedAt?.timestampValue);
+        }));
+        if (!readbacks.every(Boolean)) {
+          log('FLEX_RECOVERY_SERVER_VERIFY_ERROR', { count: readbacks.length, verifiedCount: readbacks.filter(Boolean).length });
+          res.status(503).json({ ok: false, code: 'FLEX_VERIFY_PENDING', error: 'Máy chủ đã phản hồi ghi phiếu nhưng chưa đọc lại được đầy đủ. Giữ nguyên nội dung và mã lần gửi; kiểm tra Phiếu đã gửi trước khi thử lại.' });
+          return;
+        }
+        log('FLEX_RECOVERY_SERVER_VERIFY_OK', { verifiedCount: readbacks.length });
+        res.json({ ok: true, deduplicated: false, createdIds });
+      } catch (err) {
+        log('FLEX_COMMIT_ERROR', { errorName: err instanceof Error ? err.name : 'UnknownError' });
+        res.status(500).json({ ok: false, code: 'FLEX_COMMIT_EXCEPTION', error: 'Lỗi ngoại lệ khi lưu bản ghi thi đua.' });
         return;
       }
-
-      recentFlexibleIdempotencyMap.set(idemCompositeKey, { createdIds, ts: nowMs });
-      res.json({
-        ok: true,
-        deduplicated: false,
-        createdIds,
-      });
     } catch (error) {
-      console.error('Flexible emulation submit error:', sanitizeForLog(error));
+      log(stage === 'runQuery' ? 'FLEX_DUPLICATE_CHECK_ERROR' : stage === 'commit' ? 'FLEX_TRANSACTION_ERROR' : 'FLEX_SUBMIT_ERROR', { errorName: error instanceof Error ? error.name : 'UnknownError' });
       res.status(500).json({
         ok: false,
         code: 'FLEXIBLE_SUBMIT_ERROR',

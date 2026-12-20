@@ -249,6 +249,8 @@ export async function fetchAuthenticatedJson<T>(
   options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number } = {}
 ): Promise<AuthenticatedJsonResult<T>> {
   const method = options.method || 'GET';
+  // Thi đua 360: a mutation must never fan out across transports after an ambiguous response.
+  const singleFlexSubmit = method === 'POST' && url === '/api/flexible-emulation/submit';
   const serializedBody = options.body !== undefined ? JSON.stringify(options.body) : undefined;
   const timeoutMs = Math.max(3_000, Math.min(options.timeoutMs ?? 55_000, 58_000));
 
@@ -349,7 +351,7 @@ export async function fetchAuthenticatedJson<T>(
   const modeTrace: string[] = [];
 
   try {
-    for (const mode of orderedModes) {
+    for (const mode of (singleFlexSubmit ? baseModes.slice(0, 1) : orderedModes)) {
       activeMode = mode;
       const candidate = await executeOnce(false, mode);
       const ct = (candidate.headers.get('content-type') || '').toLowerCase();
@@ -366,7 +368,7 @@ export async function fetchAuthenticatedJson<T>(
       }
     }
 
-    if (resp && resp.status === 401) {
+    if (!singleFlexSubmit && resp && resp.status === 401) {
       // Thử làm mới Firebase ID Token 1 lần trước khi báo phiên hết hạn
       resp = await executeOnce(true, activeMode);
     }
@@ -420,6 +422,12 @@ export async function fetchAuthenticatedJson<T>(
         data: null,
         code: 'API_BACKEND_NOT_DEPLOYED',
         error: `Đường dẫn backend API (${url}) không phản hồi JSON (HTTP ${resp.status}). Bản triển khai hiện tại có thể chỉ đang chạy frontend tĩnh và chưa kích hoạt Vercel Serverless Functions (vercel.json, api/index.ts).`,
+      };
+    }
+    if (resp.status === 403 && singleFlexSubmit) {
+      return {
+        ok: false, status: 403, data: null, code: 'FLEX_SUBMIT_RESPONSE_UNCERTAIN',
+        error: 'Máy chủ trả HTTP 403 không phải JSON. Chưa xác nhận được kết quả gửi. Hãy kiểm tra Phiếu đã gửi; nếu thử lại, giữ nguyên nội dung và mã lần gửi. Báo GVCN xem log FLEX_SUBMIT_RESPONSE.',
       };
     }
     if (resp.status === 403) {

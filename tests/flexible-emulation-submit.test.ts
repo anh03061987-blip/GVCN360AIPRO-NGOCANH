@@ -151,6 +151,32 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
     const suffix = fsPrefixMatch[1];
     const method = (init?.method || 'GET').toUpperCase();
 
+    if (method === 'POST' && suffix.endsWith(':runQuery')) {
+      const documents: any[] = [];
+      for (const [relPath, fields] of mockFirestoreDocs.entries()) {
+        if (relPath.includes('flexible_emulation_records')) {
+          documents.push({
+            document: {
+              name: `projects/mock/databases/mock/documents/${relPath}`,
+              fields,
+            },
+          });
+        }
+      }
+      const responseRows = documents.length > 0 ? [{ transaction: 'mock_tx_01', ...documents[0] }, ...documents.slice(1)] : [{ transaction: 'mock_tx_01' }];
+      return new Response(JSON.stringify(responseRows), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (method === 'POST' && suffix.endsWith(':rollback')) {
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     if (method === 'POST' && suffix === ':commit') {
       const parsed = JSON.parse(String(init?.body || '{}')) as {
         writes?: Array<{
@@ -492,7 +518,7 @@ async function main() {
       'SUBMIT-04',
       'Gửi lại cùng idempotencyKey chống trùng lặp cả trên cache RAM lẫn khi server mới nhận 409 ALREADY_EXISTS từ Firestore',
       async () => {
-        const payload = buildValidPayload({ idempotencyKey: 't1w5_rpc_submit_01' });
+        const payload = buildValidPayload({ idempotencyKey: 't1w5_rpc_submit_01', eventDate: '2026-12-04' });
         // 1. Same server instance (in-memory cache hit)
         const retrySame = await httpJson(port, 'POST', '/api/flexible-emulation/submit', payload, {
           'X-Firebase-Auth': 'officer-t1-token',
@@ -536,6 +562,7 @@ async function main() {
         // Even if a tampered client passes configuredPoint: 20 for excused_absence, server MUST force 0
         const payload = buildValidPayload({
           idempotencyKey: 't1w5_excused_zero_01',
+          eventDate: '2026-12-06',
           items: parsed.map((row) => ({
             eventType: 'excused_absence',
             originalContent: row.originalContent,
@@ -628,6 +655,7 @@ async function main() {
       async () => {
         const payload = buildValidPayload({
           idempotencyKey: 't1w5_teacher_submit_01',
+          eventDate: '2026-12-07',
           items: [
             {
               eventType: 'speaking',
@@ -672,7 +700,7 @@ async function main() {
         };
 
         // 1. /api/flexible-emulation/submit qua POST /api/app-rpc (v2)
-        const payloadApp = buildValidPayload({ idempotencyKey: 't1w5_rpc_v2_app_01' });
+        const payloadApp = buildValidPayload({ idempotencyKey: 't1w5_rpc_v2_app_01', eventDate: '2026-12-08' });
         const rApp = await httpJson(port, 'POST', '/api/app-rpc', {
           v: 2,
           method: 'POST',
@@ -685,7 +713,7 @@ async function main() {
         assert.equal(rApp.data.deduplicated, false);
 
         // 2. /api/flexible-emulation/submit qua POST /api/health (v2)
-        const payloadHealth = buildValidPayload({ idempotencyKey: 't1w5_rpc_v2_health_01' });
+        const payloadHealth = buildValidPayload({ idempotencyKey: 't1w5_rpc_v2_health_01', eventDate: '2026-12-09' });
         const rHealth = await httpJson(port, 'POST', '/api/health', {
           v: 2,
           method: 'POST',
