@@ -6,6 +6,27 @@ import {packetCanTransition, packetContent, packetDigest, packetRecords, packetR
 
 type Props = PacketScope & {role:'leader'|'monitor'|'teacher'; records:FlexibleEmulationRecord[]; weekNumber:number; teamId?:number; preview?:boolean; actingByTeacher?:boolean; isWeekLocked?:(week:number)=>boolean; onEntryState?:(key:string,allowed:boolean)=>void; busyEntry?:boolean; ruleReady?:boolean; onPacketsStatus?:(count:number)=>void; onToast:(message:string,type?:'success'|'error')=>void};
 
+function getEventTypeLabel(type: string) {
+  switch (type) {
+    case 'common_violation': return 'Vi phạm';
+    case 'special_violation': return 'Vi phạm đặc biệt';
+    case 'speaking': return 'Phát biểu';
+    case 'excused_absence': return 'Vắng có phép';
+    case 'other_bonus': return 'Điểm cộng';
+    default: return 'Ghi nhận';
+  }
+}
+
+function getStatusLabel(st: string) {
+  switch (st) {
+    case 'approved': return 'Đã duyệt';
+    case 'rejected': return 'Đã từ chối';
+    case 'needs_confirmation': return 'Cần xác nhận';
+    case 'needs_revision': return 'Cần chỉnh sửa';
+    case 'pending': default: return 'Chờ duyệt';
+  }
+}
+
 export function TeamWeeklyPacketPanel({ownerUid,workspaceId,academicYearId,role,records,weekNumber,teamId,preview=false,actingByTeacher=false,isWeekLocked,onEntryState,busyEntry=false,ruleReady=true,onPacketsStatus,onToast}:Props) {
   const [week,setWeek] = useState(weekNumber);
   const activeWeek = role === 'leader' ? weekNumber : week;
@@ -132,6 +153,62 @@ export function TeamWeeklyPacketPanel({ownerUid,workspaceId,academicYearId,role,
         {p?.reviewNote&&<p className="text-xs text-slate-700 bg-slate-50 p-2 rounded-lg border">Phản hồi: {p.reviewNote}</p>}
         {locked&&<p className="text-xs text-amber-700">Tuần đã chốt.</p>}
 
+        {/* Nút thu gọn / mở rộng chi tiết các bản ghi thuộc Tổ và Tuần đó */}
+        <details className="mt-2 pt-2 border-t border-slate-100 group">
+          <summary className="cursor-pointer text-xs font-bold text-[#0C9BA6] hover:underline flex items-center justify-between">
+            <span>Xem chi tiết ({list.length} ghi nhận) ▾</span>
+          </summary>
+          <div className="mt-2 space-y-2 max-h-60 overflow-y-auto">
+            {list.length === 0 ? (
+              <p className="text-xs text-slate-500 italic">Chưa có bản ghi nào trong tuần này.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <th className="p-1.5 font-bold">Học sinh</th>
+                      <th className="p-1.5 font-bold">Loại</th>
+                      <th className="p-1.5 font-bold">Nội dung</th>
+                      <th className="p-1.5 font-bold">Điểm</th>
+                      <th className="p-1.5 font-bold">Trạng thái</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {list.map(rec => {
+                      const typeLbl = getEventTypeLabel(rec.eventType);
+                      const stLbl = getStatusLabel(rec.status);
+                      const pts = rec.status === 'approved' ? rec.approvedPoint : rec.configuredPoint * (rec.quantity || 1);
+                      const isPlus = rec.eventType === 'speaking' || rec.eventType === 'other_bonus';
+                      const ptsStr = rec.eventType === 'excused_absence' ? '0đ' : `${isPlus ? '+' : '-'}${pts}đ`;
+                      return (
+                        <tr key={rec.id} className="hover:bg-slate-50/80">
+                          <td className="p-1.5 font-semibold text-slate-800">{rec.studentName}</td>
+                          <td className="p-1.5 text-slate-600">{rec.categoryName || typeLbl}</td>
+                          <td className="p-1.5 text-slate-600 max-w-xs truncate" title={rec.originalContent || rec.normalizedContent}>
+                            {rec.originalContent || rec.normalizedContent || '(Không có ghi chú)'}
+                          </td>
+                          <td className={`p-1.5 font-bold ${isPlus ? 'text-emerald-700' : rec.eventType === 'excused_absence' ? 'text-slate-500' : 'text-rose-700'}`}>
+                            {ptsStr}
+                          </td>
+                          <td className="p-1.5">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              rec.status === 'approved' ? 'bg-emerald-100 text-emerald-800' :
+                              rec.status === 'rejected' ? 'bg-rose-100 text-rose-800' :
+                              'bg-amber-100 text-amber-900'
+                            }`}>
+                              {stLbl}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </details>
+
         {/* Role: Leader */}
         {role==='leader'&&(!p||p.status==='returned'||p.status==='monitor_requested_revision')&&<>
           <label className="flex items-start gap-2 text-sm cursor-pointer">
@@ -174,4 +251,3 @@ export function TeamWeeklyPacketPanel({ownerUid,workspaceId,academicYearId,role,
     })}
   </section>
 }
-
