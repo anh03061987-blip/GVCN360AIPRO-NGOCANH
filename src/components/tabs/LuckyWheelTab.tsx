@@ -49,6 +49,12 @@ interface LuckyWheelTabProps {
   onShowToast: (message: string, type?: 'success' | 'error') => void;
 }
 
+export interface SubjectClassItem {
+  id: string;
+  className: string;
+  studentNames: string[];
+}
+
 export function LuckyWheelTab({
   userId,
   classWorkspaceId,
@@ -60,7 +66,46 @@ export function LuckyWheelTab({
   onToggleRolePermission,
   onShowToast,
 }: LuckyWheelTabProps) {
-  const safeStudents = useMemo(() => sanitizeStudentsForWheel(students), [students]);
+  const storageKey = `gvcn360_subject_classes_${userId}_${classWorkspaceId}`;
+  const [subjectClasses, setSubjectClasses] = useState<SubjectClassItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  });
+  const [selectedClassId, setSelectedClassId] = useState<string>('main');
+  const [showAddClassModal, setShowAddClassModal] = useState(false);
+  const [editingClassItem, setEditingClassItem] = useState<SubjectClassItem | null>(null);
+  const [classNameInput, setClassNameInput] = useState('');
+  const [studentListText, setStudentListText] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(subjectClasses));
+    } catch {}
+  }, [subjectClasses, storageKey]);
+
+  const activeStudents: StudentRecord[] = useMemo(() => {
+    if (selectedClassId === 'main') {
+      return students;
+    }
+    const found = subjectClasses.find((c) => c.id === selectedClassId);
+    if (!found) return students;
+    return found.studentNames.map((name, idx) => ({
+      id: `subj_${found.id}_${idx}`,
+      code: `HS${idx + 101}`,
+      fullName: name.trim(),
+      team: (idx % 4) + 1,
+      gender: 'Nam',
+      phone: '',
+      role: '',
+      secondRole: '',
+      meritPoints: 0,
+    })) as StudentRecord[];
+  }, [selectedClassId, subjectClasses, students]);
+
+  const safeStudents = useMemo(() => sanitizeStudentsForWheel(activeStudents), [activeStudents]);
 
   const hasAccess = activeRoleId === 'gvcn' || allowedRoleIds.includes(activeRoleId);
   const isGvcn = activeRoleId === 'gvcn';
@@ -538,6 +583,173 @@ export function LuckyWheelTab({
           : 'space-y-5'
       }
     >
+      {/* Thanh chọn lớp quay (Lớp chủ nhiệm hoặc Lớp bộ môn) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-bold text-slate-700 whitespace-nowrap">Lớp quay:</span>
+          <select
+            value={selectedClassId}
+            onChange={(e) => {
+              setSelectedClassId(e.target.value);
+              setWinnerResult(null);
+              setDisplayWheelSnapshot(null);
+              setCalledInCycleCodes([]);
+              setAbsentCodes([]);
+            }}
+            className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#102744] focus:outline-hidden focus:ring-2 focus:ring-teal-600"
+          >
+            <option value="main">Lớp chủ nhiệm ({classConfig.className || '12D6'}) ({students.length} HS)</option>
+            {subjectClasses.map(cls => (
+              <option key={cls.id} value={cls.id}>
+                Lớp bộ môn: {cls.className} ({cls.studentNames.length} HS)
+              </option>
+            ))}
+          </select>
+          {selectedClassId !== 'main' && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const cls = subjectClasses.find(c => c.id === selectedClassId);
+                  if (cls) {
+                    setEditingClassItem(cls);
+                    setClassNameInput(cls.className);
+                    setStudentListText(cls.studentNames.join('\n'));
+                    setShowAddClassModal(true);
+                  }
+                }}
+                className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Sửa lớp
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Bạn có chắc muốn xóa lớp bộ môn này?`)) {
+                    setSubjectClasses(prev => prev.filter(c => c.id !== selectedClassId));
+                    setSelectedClassId('main');
+                    onShowToast('Đã xóa lớp bộ môn!');
+                  }
+                }}
+                className="px-2 py-1 rounded-lg border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                Xóa
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setEditingClassItem(null);
+            setClassNameInput('');
+            setStudentListText('');
+            setShowAddClassModal(true);
+          }}
+          className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs flex items-center gap-1.5 transition-colors"
+        >
+          <span>+ Thêm lớp bộ môn</span>
+        </button>
+      </div>
+
+      {/* Modal Thêm/Sửa lớp bộ môn */}
+      {showAddClassModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#102744]">
+                {editingClassItem ? 'Sửa thông tin lớp bộ môn' : 'Thêm lớp bộ môn mới'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddClassModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Tên lớp bộ môn</label>
+                <input
+                  type="text"
+                  value={classNameInput}
+                  onChange={(e) => setClassNameInput(e.target.value)}
+                  placeholder="Ví dụ: 12A1, 11B2, 10C3..."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Danh sách học sinh (Mỗi dòng 1 họ tên — hỗ trợ dán thẳng từ Excel/Word)
+                </label>
+                <textarea
+                  rows={8}
+                  value={studentListText}
+                  onChange={(e) => setStudentListText(e.target.value)}
+                  placeholder="Nguyễn Văn A&#10;Trần Thị B&#10;Lê Văn C..."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-teal-600 font-mono"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Hệ thống sẽ tự động lọc bỏ các dòng trống và khoảng trắng thừa.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowAddClassModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const name = classNameInput.trim();
+                  if (!name) {
+                    onShowToast('Vui lòng nhập tên lớp bộ môn.', 'error');
+                    return;
+                  }
+                  const names = studentListText
+                    .split('\n')
+                    .map(n => n.trim())
+                    .filter(Boolean);
+                  if (names.length === 0) {
+                    onShowToast('Vui lòng nhập danh sách học sinh cho lớp bộ môn.', 'error');
+                    return;
+                  }
+
+                  if (editingClassItem) {
+                    setSubjectClasses(prev =>
+                      prev.map(c => c.id === editingClassItem.id ? { ...c, className: name, studentNames: names } : c)
+                    );
+                    onShowToast(`Đã cập nhật lớp bộ môn ${name}!`);
+                  } else {
+                    const newItem: SubjectClassItem = {
+                      id: `subj_${Date.now()}`,
+                      className: name,
+                      studentNames: names,
+                    };
+                    setSubjectClasses(prev => [...prev, newItem]);
+                    setSelectedClassId(newItem.id);
+                    onShowToast(`Đã thêm lớp bộ môn ${name} (${names.length} học sinh)!`);
+                  }
+                  setShowAddClassModal(false);
+                }}
+                className="px-5 py-2 rounded-xl bg-[#102744] hover:bg-slate-800 text-white text-xs font-bold shadow-sm"
+              >
+                {editingClassItem ? 'Lưu thay đổi' : 'Thêm lớp'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Thanh tiêu đề & công cụ nhanh */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">

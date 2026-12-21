@@ -531,106 +531,7 @@ export default function App() {
   const [activeRoleId, setActiveRoleId] = useState('gvcn');
   const [moderationSubTab, setModerationSubTab] = useState<'tickets' | 'flexible' | 'cross_source' | 'information'>('tickets');
 
-  const isRealOfficer = sessionKind === 'officer' && Boolean(officerMembership?.active);
-  const isRealMonitor = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_truong'));
-  const isRealLaborDeputy = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_pho_lao_dong'));
 
-  const isLaborDeputyActive =
-    isRealLaborDeputy || (!isRealOfficer && activeRoleId === 'lop_pho_lao_dong');
-  const isMonitorActive =
-    isRealMonitor || (!isRealOfficer && activeRoleId === 'lop_truong');
-
-  const activeAllowedTabs = useMemo(() => {
-    if (sessionKind === 'officer' && officerMembership?.active) {
-      const roles = officerMembership.roles || [];
-      const hasMonitor = roles.includes('lop_truong');
-      const hasLaborDeputy = roles.includes('lop_pho_lao_dong');
-      const hasTeamLeader = roles.some((r) => r.startsWith('to_truong_'));
-      const hasTreasurer = roles.includes('thu_quy');
-      const hasSecretary = roles.includes('bi_thu');
-
-      const allowed = new Set<string>(['usage_guide', 'class_memories']);
-      if (hasMonitor) {
-        allowed.add('monitor_overview');
-        allowed.add('monitor_attendance');
-        allowed.add('monitor_teams');
-        allowed.add('monitor_emulation');
-        allowed.add('monitor_verify');
-        allowed.add('monitor_report');
-        allowed.add('monitor_tickets');
-        allowed.add('monitor_account');
-      }
-
-      if (hasLaborDeputy) {
-        // Không gian làm việc chuyên biệt Phó lao động (6 mục dashboard + tiêu chuẩn thi đua + phiếu nề nếp + học sinh)
-        allowed.add('labor_dashboard');
-        allowed.add('labor_schedule');
-        allowed.add('labor_hygiene');
-        allowed.add('labor_assets');
-        allowed.add('labor_collective');
-        allowed.add('labor_report');
-        allowed.add('labor_history');
-        allowed.add('students');
-        allowed.add('emulation_standards');
-        allowed.add('tickets');
-      }
-      if (!hasMonitor && !hasLaborDeputy) {
-        allowed.add('tickets');
-      }
-      if (hasTeamLeader) {
-        allowed.add('students');
-        allowed.add('attendance');
-        allowed.add('emulation_standards');
-        allowed.add('tickets');
-        allowed.add('flexible_entry');
-      }
-      if (hasTreasurer) {
-        allowed.add('fund');
-        allowed.add('tickets');
-      }
-      if (hasSecretary) {
-        allowed.add('plans');
-        allowed.add('tickets');
-      }
-      return allowed;
-    }
-
-    if (!isRealOfficer && activeRoleId === 'lop_pho_lao_dong') {
-      const allowed = new Set<string>(['usage_guide', 'class_memories']);
-      allowed.add('labor_dashboard');
-      allowed.add('labor_schedule');
-      allowed.add('labor_hygiene');
-      allowed.add('labor_assets');
-      allowed.add('labor_collective');
-      allowed.add('labor_report');
-      allowed.add('labor_history');
-      allowed.add('students');
-      allowed.add('emulation_standards');
-      allowed.add('tickets');
-      return allowed;
-    }
-
-    if (!isRealOfficer && activeRoleId === 'lop_truong') {
-      const allowed = new Set<string>(['usage_guide', 'class_memories']);
-      allowed.add('monitor_overview');
-      allowed.add('monitor_attendance');
-      allowed.add('monitor_teams');
-      allowed.add('monitor_emulation');
-      allowed.add('monitor_report');
-      allowed.add('monitor_tickets');
-      allowed.add('monitor_account');
-      return allowed;
-    }
-
-    return null;
-  }, [sessionKind, officerMembership, isRealOfficer, activeRoleId]);
-
-  const officerAllowedTabs = activeAllowedTabs;
-
-  // 2. Điều hướng & thông báo
-  const [activeTab, setActiveTab] = useState('dashboard');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // 3. Cấu hình lớp học & danh sách workspace đã lưu (khởi tạo trung tính, không gán cứng 12D6)
   const [classConfig, setClassConfig] = useState<ClassConfig>(EMPTY_CLASS_CONFIG);
@@ -976,6 +877,184 @@ export default function App() {
   const [flexibleTeamHistory, setFlexibleTeamHistory] = useState<FlexibleTeamHistoryRecord[]>([]);
   const [flexibleAuditLogs, setFlexibleAuditLogs] = useState<FlexibleAuditLogRecord[]>([]);
   const [flexibleSelectedStudentId, setFlexibleSelectedStudentId] = useState<string>('');
+
+  const isRealOfficer = sessionKind === 'officer' && Boolean(officerMembership?.active);
+  const isRealMonitor = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_truong'));
+  const isRealLaborDeputy = isRealOfficer && Boolean(officerMembership?.roles?.includes('lop_pho_lao_dong'));
+
+  const isLaborDeputyActive =
+    isRealLaborDeputy || (!isRealOfficer && activeRoleId === 'lop_pho_lao_dong');
+  const isMonitorActive =
+    isRealMonitor || (!isRealOfficer && activeRoleId === 'lop_truong');
+
+  const isLabor = isLaborDeputyActive || (sessionKind === 'officer' && Boolean(officerMembership?.roles?.includes('lop_pho_lao_dong')));
+  const isTreasurer = (!isRealOfficer && activeRoleId === 'thu_quy') || (sessionKind === 'officer' && Boolean(officerMembership?.roles?.includes('thu_quy')));
+  const isSecretary = (!isRealOfficer && activeRoleId === 'bi_thu') || (sessionKind === 'officer' && Boolean(officerMembership?.roles?.includes('bi_thu')));
+  const isSpecialOfficerRole = isLabor || isTreasurer || isSecretary;
+  const isTeamLeader = (sessionKind === 'officer' && (officerMembership?.roles || []).some(r => r.startsWith('to_truong_'))) || (!isRealOfficer && activeRoleId.startsWith('to_truong_'));
+  const isAnyOfficerOrTeamLeader = isSpecialOfficerRole || isTeamLeader;
+
+  // Định danh lớp học an toàn cho Firestore doc ID (chỉ hợp lệ khi đã có thông tin lớp thật)
+  const classWorkspaceId = useMemo(() => {
+    if (!classConfig.schoolName.trim() || !classConfig.className.trim() || !classConfig.schoolYear.trim()) {
+      return '';
+    }
+    const safeSchool = normalizeSlug(classConfig.schoolName, 'school');
+    const safeClass = normalizeSlug(classConfig.className, 'class');
+    const safeYear = normalizeSlug(classConfig.schoolYear, 'year');
+    return `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
+  }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
+
+  // Existing persisted workspace identity includes school, class and school year (see classWorkspaceId above).
+  const canonicalScopeKey = JSON.stringify([user?.uid || '', classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
+  const canonicalReadReady = previewReadsReady(canonicalReads, canonicalScopeKey, canonicalClassProof);
+  const teacherVerifiedHistory = sessionKind === 'teacher' && teacherAccessState === 'approved' &&
+    userRootReady && classConfigLoaded && canonicalClassProof === canonicalScopeKey && canonicalReads.key === canonicalScopeKey
+    ? canonicalReads.history : undefined;
+  const activeVerifiedHistory = sessionKind === 'officer' && officerMembership?.active &&
+    officerVerifiedHistory.key === JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
+    ? officerVerifiedHistory.history : teacherVerifiedHistory;
+
+  const emulationMenuScope = sessionKind === 'officer' && officerMembership?.active
+    ? JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
+    : JSON.stringify([user?.uid, user?.uid, classWorkspaceId]);
+  const emulationMenuMode: EmulationMenuMode = emulationMenuRead.key === emulationMenuScope ? emulationMenuRead.mode : 'unknown';
+  const mayOpenHistoryMenu = sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn' && !isRealOfficer;
+  const historyMenuOpen = mayOpenHistoryMenu && historyMenuScope === emulationMenuScope && emulationMenuMode !== 'unknown';
+  const isFlexOnly = emulationMenuMode === 'flexible_points' && !historyMenuOpen;
+  const isAbcOnly = emulationMenuMode === 'abc' && !historyMenuOpen;
+
+  const activeAllowedTabs = useMemo(() => {
+    if (isLabor) {
+      return new Set<string>([
+        'labor_dashboard',
+        'labor_schedule',
+        'labor_hygiene',
+        'labor_assets',
+        'labor_collective',
+        'labor_report',
+        'labor_history',
+        'class_memories',
+        'usage_guide'
+      ]);
+    }
+    if (isTreasurer) {
+      return new Set<string>(['fund', 'class_memories', 'usage_guide']);
+    }
+    if (isSecretary) {
+      return new Set<string>(['plans', 'class_memories', 'usage_guide']);
+    }
+
+    if (isTeamLeader) {
+      const allowed = new Set<string>(['class_memories', 'usage_guide']);
+      if (emulationMenuMode === 'abc') {
+        allowed.add('tickets');
+        allowed.add('emulation_standards');
+        allowed.add('team_emulation');
+      } else if (emulationMenuMode === 'flexible_points') {
+        allowed.add('flexible_entry');
+        allowed.add('flexible_standings');
+      } else {
+        allowed.add('tickets');
+        allowed.add('emulation_standards');
+        allowed.add('team_emulation');
+        allowed.add('flexible_entry');
+        allowed.add('flexible_standings');
+      }
+      return allowed;
+    }
+
+    if (sessionKind === 'officer' && officerMembership?.active) {
+      const roles = officerMembership.roles || [];
+      const hasMonitor = roles.includes('lop_truong');
+      const hasTeamLeader = roles.some((r) => r.startsWith('to_truong_'));
+      const allowed = new Set<string>(['usage_guide', 'class_memories']);
+      if (hasMonitor) {
+        allowed.add('monitor_overview');
+        allowed.add('monitor_attendance');
+        allowed.add('monitor_teams');
+        allowed.add('monitor_emulation');
+        allowed.add('monitor_verify');
+        allowed.add('monitor_report');
+        allowed.add('monitor_tickets');
+        allowed.add('monitor_account');
+      }
+      if (!hasMonitor) {
+        allowed.add('tickets');
+      }
+      if (hasTeamLeader) {
+        allowed.add('students');
+        allowed.add('attendance');
+        allowed.add('emulation_standards');
+        allowed.add('tickets');
+        allowed.add('flexible_entry');
+      }
+      return allowed;
+    }
+
+    if (!isRealOfficer && activeRoleId === 'lop_truong') {
+      const allowed = new Set<string>(['usage_guide', 'class_memories']);
+      allowed.add('monitor_overview');
+      allowed.add('monitor_attendance');
+      allowed.add('monitor_teams');
+      allowed.add('monitor_emulation');
+      allowed.add('monitor_report');
+      allowed.add('monitor_tickets');
+      allowed.add('monitor_account');
+      return allowed;
+    }
+
+    return null;
+  }, [sessionKind, officerMembership, isRealOfficer, activeRoleId, isLabor, isTreasurer, isSecretary, isTeamLeader, emulationMenuMode]);
+
+  // 2. Điều hướng & thông báo
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+
+  const officerAllowedTabs = activeAllowedTabs;
+
+  const modeAllowsTab = (tab: string) => {
+    if (tab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
+    if (tab === 'emulation_standards' && isLaborDeputyActive) return true;
+    return isEmulationMenuTabVisible(tab, emulationMenuMode, historyMenuOpen);
+  };
+
+  useEffect(() => { setHistoryMenuScope(''); }, [emulationMenuScope, activeRoleId, emulationMenuMode]);
+
+  useEffect(() => {
+    const allowed = officerAllowedTabs;
+    if (allowed && !allowed.has(activeTab)) {
+      if (isLabor) setActiveTab('labor_dashboard');
+      else if (isTreasurer) setActiveTab('fund');
+      else if (isSecretary) setActiveTab('plans');
+      else if (isTeamLeader) {
+        if (emulationMenuMode === 'flexible_points') setActiveTab('flexible_entry');
+        else setActiveTab('tickets');
+      } else {
+        const fallback = ['labor_dashboard', 'fund', 'plans', 'monitor_overview', 'flexible_entry', 'tickets', 'class_memories', 'usage_guide'].find(t => allowed.has(t));
+        if (fallback) setActiveTab(fallback);
+      }
+    }
+  }, [activeTab, officerAllowedTabs, isLabor, isTreasurer, isSecretary, isTeamLeader, emulationMenuMode]);
+
+  useEffect(() => {
+    if (activeTab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) {
+      setActiveTab('flexible_entry');
+      return;
+    }
+    if (activeTab === 'moderation') {
+      if (isFlexOnly) setModerationSubTab('flexible');
+      else if (isAbcOnly) setModerationSubTab('tickets');
+    }
+  }, [activeTab, isFlexOnly, isAbcOnly, sessionKind, activeRoleId]);
+
+  useEffect(() => {
+    if ((activeTab === 'emulation_standards' && isLaborDeputyActive) || isEmulationMenuTabVisible(activeTab, emulationMenuMode, historyMenuOpen)) return;
+    if (!officerAllowedTabs) { setActiveTab('dashboard'); return; }
+    const fallback = ['monitor_overview','labor_dashboard','attendance','fund','plans','tickets','students'].find(t => officerAllowedTabs.has(t));
+    if (fallback) setActiveTab(fallback);
+  }, [activeTab, emulationMenuMode, historyMenuOpen, officerAllowedTabs, isLaborDeputyActive]);
 
   // 7. Ghi nhận & Trung tâm kiểm duyệt
   const [ticketForm, setTicketForm] = useState<{
@@ -2090,37 +2169,6 @@ export default function App() {
     }
   };
 
-  // Định danh lớp học an toàn cho Firestore doc ID (chỉ hợp lệ khi đã có thông tin lớp thật)
-  const classWorkspaceId = useMemo(() => {
-    if (!classConfig.schoolName.trim() || !classConfig.className.trim() || !classConfig.schoolYear.trim()) {
-      return '';
-    }
-    const safeSchool = normalizeSlug(classConfig.schoolName, 'school');
-    const safeClass = normalizeSlug(classConfig.className, 'class');
-    const safeYear = normalizeSlug(classConfig.schoolYear, 'year');
-    return `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
-  }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
-
-  // Existing persisted workspace identity includes school, class and school year (see classWorkspaceId above).
-  const canonicalScopeKey = JSON.stringify([user?.uid || '', classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
-  const canonicalReadReady = previewReadsReady(canonicalReads, canonicalScopeKey, canonicalClassProof);
-  const teacherVerifiedHistory = sessionKind === 'teacher' && teacherAccessState === 'approved' &&
-    userRootReady && classConfigLoaded && canonicalClassProof === canonicalScopeKey && canonicalReads.key === canonicalScopeKey
-    ? canonicalReads.history : undefined;
-  const activeVerifiedHistory = sessionKind === 'officer' && officerMembership?.active &&
-    officerVerifiedHistory.key === JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
-    ? officerVerifiedHistory.history : teacherVerifiedHistory;
-
-
-  const emulationMenuScope = sessionKind === 'officer' && officerMembership?.active
-    ? JSON.stringify([user?.uid, officerMembership.teacherUid, officerMembership.workspaceId])
-    : JSON.stringify([user?.uid, user?.uid, classWorkspaceId]);
-  const emulationMenuMode: EmulationMenuMode = emulationMenuRead.key === emulationMenuScope ? emulationMenuRead.mode : 'unknown';
-  const mayOpenHistoryMenu = sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn' && !isRealOfficer;
-  const historyMenuOpen = mayOpenHistoryMenu && historyMenuScope === emulationMenuScope && emulationMenuMode !== 'unknown';
-  const isFlexOnly = emulationMenuMode === 'flexible_points' && !historyMenuOpen;
-  const isAbcOnly = emulationMenuMode === 'abc' && !historyMenuOpen;
-
   const moderationTicketsFiltered = useMemo(() => {
     let list = tickets.filter(t => !(t.type === 'kiem_tra_ve_sinh' && t.hygieneData?.kind === HYGIENE_INFORMATION_KIND));
     if (isFlexOnly) {
@@ -2136,30 +2184,6 @@ export default function App() {
   const pendingFlexibleCount = flexibleRecords.filter(
     (r) => r.status === 'pending' || r.status === 'needs_confirmation' || r.status === 'needs_revision'
   ).length;
-
-  // Phó lao động still needs the existing standards reference for generic reports; no added permission.
-  const modeAllowsTab = (tab: string) => {
-    if (tab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
-    if (tab === 'emulation_standards' && isLaborDeputyActive) return true;
-    return isEmulationMenuTabVisible(tab, emulationMenuMode, historyMenuOpen);
-  };
-  useEffect(() => { setHistoryMenuScope(''); }, [emulationMenuScope, activeRoleId, emulationMenuMode]);
-  useEffect(() => {
-    if (activeTab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) {
-      setActiveTab('flexible_entry');
-      return;
-    }
-    if (activeTab === 'moderation') {
-      if (isFlexOnly) setModerationSubTab('flexible');
-      else if (isAbcOnly) setModerationSubTab('tickets');
-    }
-  }, [activeTab, isFlexOnly, isAbcOnly, sessionKind, activeRoleId]);
-  useEffect(() => {
-    if ((activeTab === 'emulation_standards' && isLaborDeputyActive) || isEmulationMenuTabVisible(activeTab, emulationMenuMode, historyMenuOpen)) return;
-    if (!officerAllowedTabs) { setActiveTab('dashboard'); return; }
-    const fallback = ['monitor_overview','labor_dashboard','attendance','fund','plans','tickets','students'].find(t => officerAllowedTabs.has(t));
-    if (fallback) setActiveTab(fallback);
-  }, [activeTab, emulationMenuMode, historyMenuOpen, officerAllowedTabs, isLaborDeputyActive]);
 
   const activeSubjectSlug = useMemo(
     () => normalizeSlug(classConfig.subject, 'mon_hoc'),
@@ -9562,7 +9586,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
         {/* Nội dung phân hệ — bọc ErrorBoundary nội tuyến để lỗi 1 phân hệ không gây trắng trang */}
         <div className="p-4 md:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {(mayOpenHistoryMenu || emulationMenuMode !== 'unknown') && (
+          {!isAnyOfficerOrTeamLeader && (mayOpenHistoryMenu || emulationMenuMode !== 'unknown') && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
               <span className="font-semibold text-[#006B55]">Phương thức giao diện: {emulationMenuMode === 'flexible_points' ? 'Thi đua linh hoạt 360' : emulationMenuMode === 'abc' ? 'A/B/C' : 'Chưa xác minh quy chế'}</span>
               {mayOpenHistoryMenu && <div className="flex flex-wrap items-center gap-2">
@@ -9819,6 +9843,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               setSearchStudent={setSearchStudent}
               filterTeam={filterTeam}
               setFilterTeam={setFilterTeam}
+              hideParentPhone={isSpecialOfficerRole}
               onOpenRosterOrderModal={
                 !isRealOfficer && activeRoleId === 'gvcn'
                   ? () => setShowRosterOrderModal(true)

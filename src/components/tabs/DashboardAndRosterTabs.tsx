@@ -553,6 +553,7 @@ interface StudentsTabProps {
   }) => Promise<void>;
   onNavigateToRoles?: () => void;
   onOpenStudentComment?: (studentId: string) => void;
+  hideParentPhone?: boolean;
 }
 
 export function StudentsTab({
@@ -582,6 +583,7 @@ export function StudentsTab({
   onQuickUpdateStudentRoles,
   onNavigateToRoles,
   onOpenStudentComment,
+  hideParentPhone = false,
 }: StudentsTabProps) {
   const canGvcnManageRoles = !isRealOfficer && activeRoleId === 'gvcn';
   const [filterRole, setFilterRole] = useState<string>('all');
@@ -1054,7 +1056,7 @@ export function StudentsTab({
                 <th className="py-3 px-4">Tổ</th>
                 <th className="py-3 px-4 min-w-[190px]">Chức vụ trong lớp</th>
                 <th className="py-3 px-4 min-w-[175px]">Trạng thái phân quyền</th>
-                <th className="py-3 px-4">Phụ huynh &amp; SĐT</th>
+                {!hideParentPhone && <th className="py-3 px-4">Phụ huynh &amp; SĐT</th>}
                 <th className="py-3 px-4">Ghi chú</th>
                 {canGvcnManageRoles && <th className="py-3 px-4 text-right">Thao tác</th>}
               </tr>
@@ -1062,7 +1064,7 @@ export function StudentsTab({
             <tbody className="divide-y divide-slate-100">
               {roleFilteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={canGvcnManageRoles ? 11 : 10} className="py-10 text-center text-slate-500">
+                  <td colSpan={(canGvcnManageRoles ? 1 : 0) + (hideParentPhone ? 0 : 1) + 9} className="py-10 text-center text-slate-500">
                     Chưa có hồ sơ học sinh nào phù hợp bộ lọc.
                   </td>
                 </tr>
@@ -1183,40 +1185,42 @@ export function StudentsTab({
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-700">
-                        {canGvcnManageRoles ? (
-                          isMissingAllParent ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenEditModal(st)}
-                              title="Nhấn để bổ sung Tên và SĐT phụ huynh"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold text-[11px] transition"
-                            >
-                              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-                              Chưa cập nhật thông tin phụ huynh
-                            </button>
+                      {!hideParentPhone && (
+                        <td className="py-3 px-4 text-xs text-slate-700">
+                          {canGvcnManageRoles ? (
+                            isMissingAllParent ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenEditModal(st)}
+                                title="Nhấn để bổ sung Tên và SĐT phụ huynh"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold text-[11px] transition"
+                              >
+                                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                Chưa cập nhật thông tin phụ huynh
+                              </button>
+                            ) : (
+                              <div className="space-y-0.5">
+                                {parentName ? (
+                                  <div className="font-semibold text-slate-800">{parentName}</div>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-semibold">
+                                    Chưa có tên PH
+                                  </span>
+                                )}
+                                {phone ? (
+                                  <div className="font-mono text-slate-600">{phone}</div>
+                                ) : (
+                                  <div className="text-[10px] text-amber-700 font-medium">Chưa có SĐT PH</div>
+                                )}
+                              </div>
+                            )
                           ) : (
-                            <div className="space-y-0.5">
-                              {parentName ? (
-                                <div className="font-semibold text-slate-800">{parentName}</div>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-semibold">
-                                  Chưa có tên PH
-                                </span>
-                              )}
-                              {phone ? (
-                                <div className="font-mono text-slate-600">{phone}</div>
-                              ) : (
-                                <div className="text-[10px] text-amber-700 font-medium">Chưa có SĐT PH</div>
-                              )}
-                            </div>
-                          )
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-slate-400">
-                            <Lock className="w-3 h-3" /> Chỉ GVCN
-                          </span>
-                        )}
-                      </td>
+                            <span className="inline-flex items-center gap-1 text-slate-400">
+                              <Lock className="w-3 h-3" /> Chỉ GVCN
+                            </span>
+                          )}
+                        </td>
+                      )}
                       <td className="py-3 px-4 text-xs text-slate-500 max-w-xs truncate">{st.note || '—'}</td>
                       {canGvcnManageRoles && (
                         <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">

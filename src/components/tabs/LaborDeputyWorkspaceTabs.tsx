@@ -1595,10 +1595,6 @@ export function LaborScheduleTab({
                   <Printer className="w-4 h-4" />
                   <span>In / Lưu PDF</span>
                 </button>
-                <button onClick={handleDownloadPrintHtml} className="px-4 py-2 rounded-xl bg-teal-700 text-white hover:bg-teal-800 text-xs font-bold flex items-center gap-1.5 shadow-sm">
-                  <FileText className="w-4 h-4" />
-                  <span>Tải bản in HTML</span>
-                </button>
                 <button
                   onClick={() => setShowPrintModal(false)}
                   className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 text-xs font-bold"
@@ -1608,7 +1604,7 @@ export function LaborScheduleTab({
               </div>
             </div>
 
-            <p className="text-xs text-slate-600">Mở tệp HTML đã tải, nhấn Ctrl+P, chọn A4 ngang và bỏ Đầu trang và chân trang. Có thể chọn Lưu dưới dạng PDF.</p>
+            <p className="text-xs text-slate-600">Nhấn In / Lưu PDF, chọn khổ giấy A4 ngang và bỏ Đầu trang & chân trang để in trực tiếp hoặc Lưu dưới dạng PDF.</p>
             {/* Print Preview Content */}
             <div id="labor-print-preview-container" className="space-y-4 p-6 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-sans text-slate-900">
               <div className="text-center space-y-1 pb-4 border-b border-slate-300">
