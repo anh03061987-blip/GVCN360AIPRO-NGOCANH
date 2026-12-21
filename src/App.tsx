@@ -5483,7 +5483,10 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
           timestampMs: nowMs, createdAt: serverTimestamp(),
         });
       });
-      showToast(`Đã lưu quy chế Thi đua linh hoạt 360 phiên bản v${nextVersion}!`);
+      const savedMsg = cleanPayload.emulationMethod === 'abc'
+        ? `Đã lưu phương thức Thi đua xếp loại A, B, C (phiên bản v${nextVersion})!`
+        : `Đã lưu quy chế Thi đua linh hoạt 360 (phiên bản v${nextVersion})!`;
+      showToast(savedMsg);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không lưu được quy chế. Hãy kiểm tra lại kết nối.', 'error');
       console.warn('FLEX_CONFIG_TRANSACTION_ERROR', err);
