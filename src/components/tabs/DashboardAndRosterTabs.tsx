@@ -867,18 +867,7 @@ export function StudentsTab({
         >
           Danh sách học sinh ({students.length})
         </button>
-        <button
-          type="button"
-          onClick={() => setStudentsViewMode('timeline')}
-          className={`px-4 py-2 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 ${
-            studentsViewMode === 'timeline'
-              ? 'bg-[#102744] text-white shadow-sm'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-          }`}
-        >
-          <History className="w-3.5 h-3.5" />
-          <span>Biến động sĩ số (Roster Timeline)</span>
-        </button>
+        {/* Tạm ẩn nút chuyển tab Biến động sĩ số (Roster Timeline) để tránh nhầm lẫn; giữ nguyên RosterTimelinePanel bên dưới */}
       </div>
 
       {studentsViewMode === 'timeline' ? (

@@ -153,6 +153,7 @@ export function FlexibleConfigTab({
   const [saveReason, setSaveReason] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [confirmedMethodChange, setConfirmedMethodChange] = useState('');
+  const [showBackupMethod, setShowBackupMethod] = useState(false);
   const methodChangeKey = JSON.stringify([config.version, config.updatedAtMs, draft.emulationMethod, draft.effectiveFromWeek]);
   React.useEffect(()=>{setConfirmedMethodChange('');}, [methodChangeKey]);
   const [newCommonName, setNewCommonName] = useState('');
@@ -299,7 +300,7 @@ export function FlexibleConfigTab({
           <div>
             <h2 className="text-xl font-bold text-[#102744] flex items-center gap-2">
               <Settings className="w-5 h-5 text-[#0C9BA6]" />
-              <span>Cấu hình phương thức &amp; quy chế thi đua</span>
+              <span>{config.emulationMethod === 'flexible_points' ? 'Quy chế thi đua 360' : 'Cấu hình phương thức & quy chế thi đua'}</span>
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
               Lớp <strong>{classConfig.className || 'Hiện tại'}</strong> ({classConfig.schoolYear || 'Năm học hiện tại'}) • Phiên bản quy chế hiện tại:{' '}
@@ -315,27 +316,29 @@ export function FlexibleConfigTab({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <button
-            type="button"
-            disabled={!isTeacher || isSaving}
-            onClick={() => setDraft(p => ({...p, emulationMethod: 'abc'}))}
-            className={`text-left p-4 rounded-2xl border-2 transition-all ${
-              draft.emulationMethod === 'abc'
-                ? 'border-[#102744] bg-slate-50 shadow-xs'
-                : 'border-slate-200 hover:border-slate-300 bg-white'
-            } disabled:opacity-60`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[#102744]">Phương thức 1: Thi đua xếp loại A, B, C</span>
-              {draft.emulationMethod === 'abc' && (
-                <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
-              )}
-            </div>
-            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-              Giữ nguyên bộ tiêu chuẩn A, B, C truyền thống, bảng chốt tuần A/B/C và tổng hợp học kỳ đang hoạt động ổn định.
-            </p>
-          </button>
+        <div className={`grid grid-cols-1 gap-4 ${config.emulationMethod === 'flexible_points' ? '' : 'md:grid-cols-2'}`}>
+          {config.emulationMethod !== 'flexible_points' && (
+            <button
+              type="button"
+              disabled={!isTeacher || isSaving}
+              onClick={() => setDraft(p => ({...p, emulationMethod: 'abc'}))}
+              className={`text-left p-4 rounded-2xl border-2 transition-all ${
+                draft.emulationMethod === 'abc'
+                  ? 'border-[#102744] bg-slate-50 shadow-xs'
+                  : 'border-slate-200 hover:border-slate-300 bg-white'
+              } disabled:opacity-60`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-bold text-[#102744]">Phương thức 1: Thi đua xếp loại A, B, C</span>
+                {draft.emulationMethod === 'abc' && (
+                  <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                Giữ nguyên bộ tiêu chuẩn A, B, C truyền thống, bảng chốt tuần A/B/C và tổng hợp học kỳ đang hoạt động ổn định.
+              </p>
+            </button>
+          )}
 
           <button
             type="button"
@@ -372,21 +375,7 @@ export function FlexibleConfigTab({
         </div>
       )}
 
-      {/* Phương thức dự phòng (A/B/C) */}
-      <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 shadow-xs space-y-3">
-        <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
-          <Settings className="w-4 h-4 text-slate-600" />
-          <span>Phương thức dự phòng (A/B/C)</span>
-        </h3>
-        <p className="text-xs text-slate-600 leading-relaxed">
-          Hệ thống vẫn bảo lưu toàn bộ dữ liệu và lịch sử Thi đua A/B/C truyền thống để GVCN có thể kích hoạt chuyển đổi trở lại bất cứ lúc nào nếu cần thiết.
-        </p>
-        <div className="pt-1 flex items-center gap-2">
-          <span className="text-xs font-semibold text-slate-500">
-            Trạng thái hệ thống: Đang ưu tiên chạy chế độ Thi đua linh hoạt 360 làm mặc định.
-          </span>
-        </div>
-      </div>
+
       {/* Tham số cốt lõi */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <h3 className="font-bold text-base text-[#102744]">1. Thông số điểm & nguyên tắc tính điểm</h3>
@@ -1226,6 +1215,60 @@ export function FlexibleConfigTab({
           </div>
         </div>
       )}
+
+      {/* Phương thức dự phòng (A/B/C) - thu gọn ở cuối trang khi đang chạy 360 */}
+      {config.emulationMethod === 'flexible_points' && (
+        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 shadow-xs space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowBackupMethod((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <span className="font-bold text-sm text-[#102744] flex items-center gap-2">
+              <Settings className="w-4 h-4 text-slate-600" />
+              <span>Phương thức dự phòng (A/B/C)</span>
+            </span>
+            {showBackupMethod || draft.emulationMethod === 'abc' ? (
+              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+            )}
+          </button>
+
+          {(showBackupMethod || draft.emulationMethod === 'abc') && (
+            <div className="space-y-3 pt-1">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Hệ thống vẫn bảo lưu toàn bộ dữ liệu và lịch sử Thi đua A/B/C truyền thống để GVCN có thể chuyển đổi trở lại bất cứ lúc nào nếu cần thiết.
+              </p>
+              <button
+                type="button"
+                disabled={!isTeacher || isSaving}
+                onClick={() => setDraft((p) => ({ ...p, emulationMethod: 'abc' }))}
+                className={`w-full text-left p-4 rounded-2xl border-2 transition-all ${
+                  draft.emulationMethod === 'abc'
+                    ? 'border-[#102744] bg-white shadow-xs'
+                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                } disabled:opacity-60`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-[#102744]">Phương thức 1: Thi đua xếp loại A, B, C</span>
+                  {draft.emulationMethod === 'abc' && (
+                    <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">Chưa lưu</span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                  Giữ nguyên bộ tiêu chuẩn A, B, C truyền thống, bảng chốt tuần A/B/C và tổng hợp học kỳ đang hoạt động ổn định.
+                </p>
+              </button>
+              {draft.emulationMethod !== config.emulationMethod && isTeacher && (
+                <p className="text-xs font-semibold text-amber-800">
+                  Đã chọn phương thức dự phòng A/B/C — vui lòng kiểm tra tuần hiệu lực, xác nhận và bấm Lưu ở đầu trang.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1895,7 +1938,7 @@ export function FlexibleTeamEntryTab({
         <div>
           <h2 className="text-lg sm:text-xl font-extrabold flex items-center gap-2">
             <ClipboardCheck className="w-5 h-5 text-teal-200" />
-            <span>Ghi nhận Thi đua Linh hoạt 360 — Tổ {effectiveTeam}</span>
+            <span>Ghi nhận Thi đua Linh hoạt 360 - <span className="whitespace-nowrap">Tổ {effectiveTeam}</span></span>
           </h2>
           <p className="text-xs text-teal-100 mt-1">
             Nhập nhiều nội dung ngăn cách bằng dấu phẩy (,), chấm phẩy (;) hoặc xuống dòng. Hệ thống tự động tách từng lượt và nhận diện{' '}
