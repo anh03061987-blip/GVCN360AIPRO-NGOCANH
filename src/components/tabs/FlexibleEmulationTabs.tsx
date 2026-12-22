@@ -1,4 +1,5 @@
 import { TeamWeeklyPacketPanel } from './TeamWeeklyPacketPanel';
+import { TermConductRatingPanel } from './TermConductRatingPanel';
 import { groupPendingTeamWeeks } from '../../utils/leanWorkflow';
 import { isSuspectedDuplicate } from '../../utils/flexibleDuplicate';
 import React, { useMemo, useState } from 'react';
@@ -34,6 +35,8 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  GraduationCap,
+  Printer,
   Trophy,
   Unlock,
   UserCheck,
@@ -54,6 +57,7 @@ import type {
   FlexibleViolationCriterion,
   FlexibleWeekSnapshot,
   ParsedViolationPreviewItem,
+  PedagogicalObservationRecord,
   StudentConductTimeFilterMode,
   StudentRecord,
 } from '../../types/gvcn';
@@ -367,6 +371,22 @@ export function FlexibleConfigTab({
           <p className="w-full text-xs text-amber-900">Kiểm tra tuần hiệu lực trước khi lưu. Việc lưu tạo phiên bản mới; không xóa dữ liệu lịch sử. Các tham số 360 bên dưới vẫn được giữ để sử dụng khi cần.</p>
         </div>
       )}
+
+      {/* Phương thức dự phòng (A/B/C) */}
+      <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 shadow-xs space-y-3">
+        <h3 className="font-bold text-sm text-[#102744] flex items-center gap-2">
+          <Settings className="w-4 h-4 text-slate-600" />
+          <span>Phương thức dự phòng (A/B/C)</span>
+        </h3>
+        <p className="text-xs text-slate-600 leading-relaxed">
+          Hệ thống vẫn bảo lưu toàn bộ dữ liệu và lịch sử Thi đua A/B/C truyền thống để GVCN có thể kích hoạt chuyển đổi trở lại bất cứ lúc nào nếu cần thiết.
+        </p>
+        <div className="pt-1 flex items-center gap-2">
+          <span className="text-xs font-semibold text-slate-500">
+            Trạng thái hệ thống: Đang ưu tiên chạy chế độ Thi đua linh hoạt 360 làm mặc định.
+          </span>
+        </div>
+      </div>
       {/* Tham số cốt lõi */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <h3 className="font-bold text-base text-[#102744]">1. Thông số điểm & nguyên tắc tính điểm</h3>
@@ -3679,18 +3699,18 @@ export function FlexibleTeamStandingsTab({
   const showMemberSpeaking = showWeeklySpeakingColumn(expandedMembers);
 
   return (
-    <div className="space-y-6">
-      <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#102744] flex items-center gap-2">
-            <Trophy className="w-5 h-5 text-amber-500" />
-            <span>Bảng xếp hạng Thi đua Linh hoạt 4 Tổ — Tuần {weekNumber}</span>
-          </h2>
-          <p className="text-xs text-slate-600 mt-1">
-            {resolvedStandings ? <>Quy chế v{standings.configVersion}{standings.isLocked ? " (đã chốt)" : " (dự kiến)"} • Xếp hạng theo <strong>{standings.rankingMode === 'total' ? 'Tổng điểm tổ' : 'Điểm bình quân tổ'}</strong> (ưu tiên phụ: tỷ lệ lỗi đặc biệt thấp hơn → tổng tỷ lệ vi phạm thấp hơn).{' '}
-            <strong>Vắng có phép</strong> hiển thị riêng (0đ) và không làm giảm điểm hay thứ hạng tổ.</> : <span className="text-rose-700">{weekRule.error || "Không đủ dữ liệu lịch sử tuần."}</span>}
-          </p>
-        </div>
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-bold text-[#102744] flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-amber-500" />
+                <span>Bảng xếp hạng Thi đua Linh hoạt 4 Tổ — Tuần {weekNumber}</span>
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                {resolvedStandings ? <>Quy chế v{standings.configVersion}{standings.isLocked ? " (đã chốt)" : " (dự kiến)"} • Xếp hạng theo <strong>{standings.rankingMode === 'total' ? 'Tổng điểm tổ' : 'Điểm bình quân tổ'}</strong> (ưu tiên phụ: tỷ lệ lỗi đặc biệt thấp hơn → tổng tỷ lệ vi phạm thấp hơn).{' '}
+                <strong>Vắng có phép</strong> hiển thị riêng (0đ) và không làm giảm điểm hay thứ hạng tổ.</> : <span className="text-rose-700">{weekRule.error || "Không đủ dữ liệu lịch sử tuần."}</span>}
+              </p>
+            </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -3821,7 +3841,6 @@ export function FlexibleTeamStandingsTab({
         </div>
       )}
 
-      {resolvedStandings && <>
       {/* Bảng 15 cột chuẩn */}
       <div className="rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -4025,7 +4044,7 @@ export function FlexibleTeamStandingsTab({
           ))}
         </div>
       </div>
-      </>}
+
       {isTeacher && <section className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-sm text-[#102744]">Tổng hợp thi đua 4 tổ theo giai đoạn</h3>
@@ -4060,6 +4079,10 @@ export interface StudentFlexibleConductTabProps {
   classConfig: ClassConfig;
   ownerUid: string;
   workspaceId: string;
+  isTeacher?: boolean;
+  teacherEmail?: string;
+  observationsById?: Record<string, PedagogicalObservationRecord>;
+  onSaveObservation?: (record: PedagogicalObservationRecord) => Promise<void>;
   geminiConnected: boolean;
   onOpenGeminiSetup?: () => void;
   onToast: (message: string, type?: 'success' | 'error') => void;
@@ -4074,10 +4097,15 @@ export function StudentFlexibleConductTab({
   classConfig,
   ownerUid,
   workspaceId,
+  isTeacher = false,
+  teacherEmail,
+  observationsById,
+  onSaveObservation,
   geminiConnected,
   onOpenGeminiSetup,
   onToast,
 }: StudentFlexibleConductTabProps) {
+  const [conductSubTab, setConductSubTab] = useState<'profile' | 'term_rating'>('profile');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || students[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<StudentConductTimeFilterMode>('academic_year');
@@ -4219,8 +4247,59 @@ export function StudentFlexibleConductTab({
     );
   }
 
+  const subTabBar = isTeacher ? (
+    <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <button
+        type="button"
+        onClick={() => setConductSubTab('profile')}
+        className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all ${
+          conductSubTab === 'profile'
+            ? 'bg-[#102744] text-white shadow-sm'
+            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+        }`}
+      >
+        <UserCheck className="w-4 h-4 text-teal-300" />
+        <span>Hồ sơ từng học sinh</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setConductSubTab('term_rating')}
+        className={`px-4 py-2.5 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all ${
+          conductSubTab === 'term_rating'
+            ? 'bg-[#006B55] text-white shadow-sm'
+            : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+        }`}
+      >
+        <GraduationCap className="w-4 h-4 text-teal-200" />
+        <span>Xếp loại Rèn luyện (HK I / HK II / Cả năm)</span>
+      </button>
+    </div>
+  ) : null;
+
+  if (isTeacher && conductSubTab === 'term_rating') {
+    return (
+      <div className="space-y-5">
+        {subTabBar}
+        <TermConductRatingPanel
+          students={students}
+          records={records}
+          config={config}
+          weekSnapshots={weekSnapshots}
+          classConfig={classConfig}
+          ownerUid={ownerUid}
+          workspaceId={workspaceId}
+          teacherEmail={teacherEmail}
+          observationsById={observationsById}
+          onSaveObservation={onSaveObservation}
+          onToast={onToast}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
+      {subTabBar}
       {/* Thanh chọn học sinh & 7 bộ lọc thời gian */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">

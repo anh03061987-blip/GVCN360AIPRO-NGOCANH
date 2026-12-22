@@ -25,6 +25,7 @@ import {
   SlidersHorizontal,
   KeyRound,
   RefreshCw,
+  Camera,
 } from 'lucide-react';
 import { ROLES, TICKET_TYPES } from '../../constants/gvcnConstants';
 import type {
@@ -541,6 +542,7 @@ interface StudentsTabProps {
   setFilterTeam: (v: string) => void;
   onOpenRosterOrderModal?: () => void;
   onOpenBulkModal: () => void;
+  onOpenOcrModal?: () => void;
   onOpenAddModal: () => void;
   onOpenEditModal: (st: StudentRecord) => void;
   onDeleteStudent: (id: string, name: string) => void;
@@ -576,6 +578,7 @@ export function StudentsTab({
   setFilterTeam,
   onOpenRosterOrderModal,
   onOpenBulkModal,
+  onOpenOcrModal,
   onOpenAddModal,
   onOpenEditModal,
   onDeleteStudent,
@@ -821,6 +824,16 @@ export function StudentsTab({
               )}
             </div>
 
+            {canGvcnManageRoles && onOpenOcrModal && (
+              <button
+                type="button"
+                onClick={onOpenOcrModal}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-teal-50 text-[#006B55] border border-teal-300 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Quét ảnh danh sách (AI)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenBulkModal}

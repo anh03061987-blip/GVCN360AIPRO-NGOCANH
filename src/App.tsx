@@ -1,3 +1,5 @@
+import UsageGuideTab from './components/tabs/UsageGuideTab';
+import { RosterPhotoOcrModal, type OcrRosterUpdateItem } from './components/RosterPhotoOcrModal';
 import { TeamWeeklyPacketPanel } from './components/tabs/TeamWeeklyPacketPanel';
 import { teamPacketId, requireWeekPackets, packetRecords, packetDigest, requirePacketMatch, type TeamWeeklyPacket } from './utils/teamWeeklyPacket';
 import { isManagementInformation, HYGIENE_INFORMATION_KIND } from './utils/leanWorkflow';
@@ -362,53 +364,7 @@ function getUsageGuideSections(roles: readonly string[], mode: EmulationMenuMode
   return result;
 }
 
-function UsageGuideTab({ roles, mode, teacher, preview, availableTabs, onNavigate }: {
-  roles: readonly string[]; mode: EmulationMenuMode; teacher: boolean; preview: boolean;
-  availableTabs: { id: string; label: string }[]; onNavigate: (tab: string) => void;
-}) {
-  // These controls are local reading preferences, not role or regulation changes.
-  const [guideView, setGuideView] = useState<'compare' | 'teacher' | 'officer'>('compare');
-  const [readMode, setReadMode] = useState<EmulationMenuMode | 'current'>('current');
-  const [readRole, setReadRole] = useState('to_truong_1');
-  const readingMode = teacher && readMode !== 'current' ? readMode : mode;
-  const readingOfficer = teacher && guideView === 'officer';
-  const readOnly = teacher && (readingOfficer || readingMode !== mode);
-  const sections = getUsageGuideSections(readingOfficer ? [readRole] : roles, readingMode, teacher && !readingOfficer);
-  const guideTabs = readOnly ? [] : availableTabs;
-  const titles = roles.map(r => ROLES.find(x => x.id === r)?.title).filter(Boolean);
-  return <div className="space-y-4">
-    <header className="rounded-2xl bg-gradient-to-r from-[#102744] to-[#006B55] text-white p-5 shadow-sm">
-      <h2 className="text-xl font-extrabold flex items-center gap-2"><BookOpen className="w-6 h-6"/>Hướng dẫn sử dụng GVCN 360 AI PRO</h2>
-      <p className="mt-2 text-sm text-teal-100">{teacher ? 'Giáo viên chủ nhiệm' : titles.join(' • ') || 'Cán bộ lớp'} • {mode === 'flexible_points' ? 'Thi đua linh hoạt 360' : mode === 'abc' ? 'Thi đua A/B/C' : 'Chưa xác minh phương thức'}</p>
-      <p className="mt-1 text-xs text-white/90">Hướng dẫn theo vai trò và menu đang được phép sử dụng; đọc hướng dẫn không ghi dữ liệu.</p>
-      {preview && <p className="mt-2 text-xs font-bold text-amber-100">Đang ở chế độ GVCN xem/thao tác thay vai trò. Một số thao tác thay Tổ trưởng có thể ghi phiếu thật; không thử trên dữ liệu chính thức.</p>}
-    </header>
-    {teacher && <div className="rounded-xl bg-white border border-slate-200 p-4 space-y-4">
-      <div className="flex flex-wrap gap-2" aria-label="Nhóm hướng dẫn">
-        {([['compare','1. Chọn phương thức'],['teacher','2. Hướng dẫn giáo viên'],['officer','3. Sổ tay cán bộ lớp']] as const).map(([id,label]) => <button key={id} type="button" aria-pressed={guideView === id} onClick={() => setGuideView(id)} className={`rounded-lg px-3 py-2 text-sm font-bold ${guideView === id ? 'bg-[#102744] text-white' : 'bg-slate-100 text-[#006B55]'}`}>{label}</button>)}
-      </div>
-      {guideView === 'compare' ? <div className="space-y-3">
-        <h3 className="font-extrabold text-[#006B55]">Chọn phương thức phù hợp với lớp</h3>
-        <div className="grid md:grid-cols-2 gap-3">
-          <article className="rounded-xl border border-slate-200 p-4 space-y-2"><h4 className="font-bold text-[#102744]">A/B/C – xếp loại theo tiêu chuẩn</h4><p className="text-sm">Phù hợp khi cần tổng kết đơn giản theo mức A, B, C. Giáo viên thiết lập tiêu chuẩn, đối chiếu minh chứng rồi quyết định xếp loại. Tổng kết tổ theo kết quả xếp loại.</p><p className="text-sm bg-slate-50 rounded-lg p-2">Ví dụ: một lần đi trễ, ba lượt phát biểu. Xếp loại phụ thuộc tiêu chuẩn của lớp; không mặc định là B.</p><button type="button" className="text-[#006B55] font-bold text-sm underline" onClick={() => {setReadMode('abc');setGuideView('teacher');}}>Đọc hướng dẫn A/B/C →</button></article>
-          <article className="rounded-xl border border-teal-200 p-4 space-y-2"><h4 className="font-bold text-[#006B55]">360 – tích lũy điểm linh hoạt</h4><p className="text-sm">Phù hợp khi cần thấy từng lỗi, đóng góp và điểm tuần. Giáo viên chọn điểm nền, tiêu chí, điểm cộng/trừ và cách xếp hạng tổ; có thể không xét phát biểu.</p><p className="text-sm bg-teal-50 rounded-lg p-2">Ví dụ giả định: 100 − 10 + 3 × 2 = 96 điểm. Nếu không xét phát biểu: 90 điểm. Điểm thực tế theo quy chế và phiếu đã duyệt.</p><button type="button" className="text-[#006B55] font-bold text-sm underline" onClick={() => {setReadMode('flexible_points');setGuideView('teacher');}}>Đọc hướng dẫn 360 →</button></article>
-        </div>
-        <p className="text-sm text-slate-700">Cả hai là thi đua nội bộ, không tự quy đổi thành đánh giá rèn luyện TT22. Chọn một phương thức tại Phương thức &amp; quy chế thi đua sau khi thống nhất tiêu chí với lớp; kiểm tra tuần hiệu lực trước khi lưu. Không xóa lịch sử khi đổi phương thức.</p>
-        <p className="text-xs text-slate-500">Đọc hướng dẫn hoặc xem ví dụ không đổi cấu hình, không ghi điểm.</p>
-        {availableTabs.some(t=>t.id==='flexible_config') && <button type="button" onClick={()=>onNavigate('flexible_config')} className="rounded-lg border border-teal-200 px-3 py-2 text-sm font-bold text-[#006B55]">Mở cấu hình phương thức (chỉ điều hướng) →</button>}
-      </div> : <div className="flex flex-wrap gap-3 items-end">
-        <label className="text-sm font-semibold text-slate-700">Phương thức muốn đọc<select value={readMode} onChange={e=>setReadMode(e.target.value as EmulationMenuMode | 'current')} className="block mt-1 rounded-lg border border-slate-200 p-2"><option value="current">Đang sử dụng</option><option value="abc">A/B/C</option><option value="flexible_points">360</option></select></label>
-        {readingOfficer && <label className="text-sm font-semibold text-slate-700">Vai trò muốn xem<select value={readRole} onChange={e=>setReadRole(e.target.value)} className="block mt-1 rounded-lg border border-slate-200 p-2">{ROLES.filter(r=>['lop_truong','lop_pho_lao_dong','to_truong_1','to_truong_2','to_truong_3','to_truong_4','thu_quy','bi_thu'].includes(r.id)).map(r=><option key={r.id} value={r.id}>{r.title}</option>)}</select></label>}
-        {readOnly && <p className="text-xs font-bold text-amber-800">Chỉ xem tài liệu hướng dẫn; không đổi vai trò, quy chế hoặc quyền truy cập.</p>}
-      </div>}
-    </div>}
-    {(!teacher || guideView !== 'compare') && sections.map(section => <section key={section.id} className="rounded-xl bg-white border border-slate-200 p-4 shadow-xs">
-      <h3 className="font-bold text-base text-[#006B55]">{section.title}</h3>
-      <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-sm leading-relaxed text-slate-700">{section.steps.map((step,i) => <li key={i}>{step}</li>)}</ol>
-      <div className="flex flex-wrap gap-2 mt-3">{section.tabs.map(id => guideTabs.find(tab => tab.id === id)).filter((tab): tab is {id:string;label:string} => Boolean(tab)).map(tab => <button key={tab.id} type="button" className="px-3 py-1.5 rounded-lg border border-teal-200 bg-teal-50 text-[#006B55] text-xs font-bold hover:bg-teal-100 focus-visible:outline-2 focus-visible:outline-teal-700" onClick={() => onNavigate(tab.id)}>{tab.label} →</button>)}</div>
-    </section>)}
-  </div>;
-}
+
 
 export default function App() {
   // 1. Trạng thái xác thực Firebase & Kiểm soát quyền Giáo viên
@@ -856,6 +812,7 @@ export default function App() {
   const [bulkResolutions, setBulkResolutions] = useState<Record<number, LegacyResolutionAction>>({});
   const [isSavingBulkStudents, setIsSavingBulkStudents] = useState(false);
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [showRosterOcrModal, setShowRosterOcrModal] = useState(false);
   const [isDeletingAllStudents, setIsDeletingAllStudents] = useState(false);
   const [autoRankAEnabled, setAutoRankAEnabled] = useState(true);
 
@@ -1016,6 +973,7 @@ export default function App() {
 
   const modeAllowsTab = (tab: string) => {
     if (tab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
+    if (tab === 'attendance' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
     if (tab === 'emulation_standards' && isLaborDeputyActive) return true;
     return isEmulationMenuTabVisible(tab, emulationMenuMode, historyMenuOpen);
   };
@@ -1041,6 +999,10 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) {
       setActiveTab('flexible_entry');
+      return;
+    }
+    if (activeTab === 'attendance' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) {
+      setActiveTab('dashboard');
       return;
     }
     if (activeTab === 'moderation') {
@@ -9105,7 +9067,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     { id: 'ai_analysis', label: 'Phân tích học tập AI', icon: Bot, group: 'Công cụ giáo viên' },
     { id: 'parent_comm', label: 'Trợ lý Nhận xét Sư phạm AI', icon: MessageSquareHeart, group: 'Công cụ giáo viên' },
     { id: 'reports', label: 'Báo cáo & Xuất dữ liệu', icon: FileBarChart2, group: 'Công cụ giáo viên' },
-    { id: 'flexible_config', label: 'Phương thức & quy chế thi đua', icon: Settings, group: 'Hệ thống' },
+    { id: 'flexible_config', label: emulationMenuMode === 'flexible_points' ? 'Quy chế thi đua' : 'Phương thức & quy chế thi đua', icon: Settings, group: 'Hệ thống' },
     { id: 'roles', label: 'Phân quyền 9 vị trí', icon: ShieldCheck, group: 'Hệ thống' },
     { id: 'gemini_key', label: 'Kết nối Gemini AI cá nhân', icon: KeyRound, group: 'Hệ thống' },
     { id: 'config', label: 'Cấu hình Lớp & Năm học', icon: Settings, group: 'Hệ thống' },
@@ -9122,6 +9084,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
         if (item.id.startsWith('monitor_') || item.id.startsWith('labor_')) return false;
         if (item.id === 'parent_comm' && !(sessionKind === 'teacher' && teacherAccessState === 'approved' && activeRoleId === 'gvcn')) return false;
         if (item.id === 'tickets' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
+        if (item.id === 'attendance' && sessionKind === 'teacher' && activeRoleId === 'gvcn' && isFlexOnly) return false;
         return true;
       });
 
@@ -9586,16 +9549,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
 
         {/* Nội dung phân hệ — bọc ErrorBoundary nội tuyến để lỗi 1 phân hệ không gây trắng trang */}
         <div className="p-4 md:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {!isAnyOfficerOrTeamLeader && (mayOpenHistoryMenu || emulationMenuMode !== 'unknown') && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
-              <span className="font-semibold text-[#006B55]">Phương thức giao diện: {emulationMenuMode === 'flexible_points' ? 'Thi đua linh hoạt 360' : emulationMenuMode === 'abc' ? 'A/B/C' : 'Chưa xác minh quy chế'}</span>
-              {mayOpenHistoryMenu && <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => setActiveTab('flexible_config')} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#102744]">Cấu hình phương thức</button>
-                {emulationMenuMode !== 'unknown' && <button type="button" onClick={() => setHistoryMenuScope(historyMenuOpen ? '' : emulationMenuScope)} className="rounded-lg border border-slate-200 px-2 py-1 font-bold text-[#006B55]">{historyMenuOpen ? 'Về menu theo phương thức' : 'Hiện cả hai phương thức để đối chiếu'}</button>}
-              </div>}
-              {historyMenuOpen && <p className="w-full text-amber-800">Đang mở các phân hệ lịch sử với quyền GVCN hiện có; đây không phải chế độ chỉ đọc và không đổi quy chế. Không chốt lại tuần cũ nếu chưa đối chiếu.</p>}
-            </div>
-          )}
+
           <ErrorBoundary variant="inline" resetKey={activeTab} sectionName={`Phân hệ "${activeTab}"`}>
           {modeAllowsTab(activeTab) ? <>
           {activeTab === 'usage_guide' && visibleNavItems.some(item => item.id === 'usage_guide') && (
@@ -9606,6 +9560,8 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               preview={sessionKind === 'teacher' && activeRoleId !== 'gvcn'}
               availableTabs={visibleNavItems.filter(item => item.id !== 'usage_guide')}
               onNavigate={tab => { if (visibleNavItems.some(item => item.id === tab && item.id !== 'usage_guide')) setActiveTab(tab); }}
+              workspaceId={classWorkspaceId}
+              teacherName={shortTeacherName}
             />
           )}
           {/* Không gian làm việc chuyên biệt dành riêng cho Lớp trưởng */}
@@ -9847,6 +9803,11 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onOpenRosterOrderModal={
                 !isRealOfficer && activeRoleId === 'gvcn'
                   ? () => setShowRosterOrderModal(true)
+                  : undefined
+              }
+              onOpenOcrModal={
+                !isRealOfficer && activeRoleId === 'gvcn'
+                  ? () => setShowRosterOcrModal(true)
                   : undefined
               }
               onOpenBulkModal={() => {
@@ -10202,6 +10163,10 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               classConfig={classConfig}
               ownerUid={user.uid}
               workspaceId={classWorkspaceId}
+              isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
+              teacherEmail={user?.email || ''}
+              observationsById={pedagogicalObservationsMap}
+              onSaveObservation={handleSavePedagogicalObservation}
               geminiConnected={geminiKeyStatus.connected}
               onOpenGeminiSetup={() => setShowGeminiKeyModal(true)}
               onToast={showToast}
@@ -10610,6 +10575,19 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               classWorkspaceId={classWorkspaceId}
               onSaveConfig={handleSaveConfig}
               onSwitchWorkspace={handleSwitchWorkspace}
+              emulationMenuMode={emulationMenuMode}
+              historyMenuOpen={historyMenuOpen}
+              onToggleHistoryMenu={
+                mayOpenHistoryMenu
+                  ? () =>
+                      setHistoryMenuScope((prev) =>
+                        prev === emulationMenuScope ? '' : emulationMenuScope
+                      )
+                  : undefined
+              }
+              onOpenEmulationConfig={
+                mayOpenHistoryMenu ? () => setActiveTab('flexible_config') : undefined
+              }
             />
           )}
           </> : <p className="rounded-xl border bg-white p-4 text-sm text-slate-600">Phân hệ không thuộc phương thức hiện đang hiển thị. Hãy chọn một mục trong menu.</p>}
@@ -10618,6 +10596,44 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
       </main>
 
       {/* Các hộp thoại Modal */}
+      <RosterPhotoOcrModal
+        open={showRosterOcrModal}
+        onClose={() => setShowRosterOcrModal(false)}
+        students={students}
+        ownerUid={user?.uid || ''}
+        classWorkspaceId={classWorkspaceId}
+        geminiConnected={geminiKeyStatus.connected}
+        onOpenGeminiSetup={() => setShowGeminiKeyModal(true)}
+        onToast={showToast}
+        onConfirmUpdates={async (updates: OcrRosterUpdateItem[]) => {
+          if (!user || !classWorkspaceId) {
+            throw new Error('Thiếu phiên đăng nhập hoặc lớp học.');
+          }
+          const batch = writeBatch(db);
+          for (const item of updates) {
+            const stRef = doc(
+              db,
+              'users',
+              user.uid,
+              'workspaces',
+              classWorkspaceId,
+              'students',
+              item.student.id
+            );
+            const roleFields = studentRolesToLegacyFields(item.nextRoles);
+            batch.update(stRef, {
+              team: item.nextTeam,
+              role: roleFields.role,
+              secondRole: roleFields.secondRole,
+              roles: roleFields.roles,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+          showToast(`Đã cập nhật Tổ và Chức vụ cho ${updates.length} học sinh từ ảnh AI.`);
+        }}
+      />
+
       <StudentModal
         open={showStudentModal}
         onClose={() => setShowStudentModal(false)}

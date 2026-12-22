@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Aperture,
   Check,
+  Edit3,
   History,
   Lock,
   Maximize2,
@@ -12,6 +13,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Trophy,
   UserCheck,
   UserX,
@@ -77,6 +79,7 @@ export function LuckyWheelTab({
   const [selectedClassId, setSelectedClassId] = useState<string>('main');
   const [showAddClassModal, setShowAddClassModal] = useState(false);
   const [editingClassItem, setEditingClassItem] = useState<SubjectClassItem | null>(null);
+  const [confirmDeleteClassId, setConfirmDeleteClassId] = useState<string | null>(null);
   const [classNameInput, setClassNameInput] = useState('');
   const [studentListText, setStudentListText] = useState('');
 
@@ -86,12 +89,27 @@ export function LuckyWheelTab({
     } catch {}
   }, [subjectClasses, storageKey]);
 
+  const activeHomeroomStudents = useMemo(() => {
+    const withdrawnPattern = /\b(nghi hoc|thoi hoc|chuyen truong|chuyen di|rut ho so|bao luu)\b/i;
+    return students.filter((st) => {
+      const noteNorm = String(st.note || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .toLowerCase();
+      return !withdrawnPattern.test(noteNorm);
+    });
+  }, [students]);
+
+  const withdrawnCount = Math.max(0, students.length - activeHomeroomStudents.length);
+
   const activeStudents: StudentRecord[] = useMemo(() => {
     if (selectedClassId === 'main') {
-      return students;
+      return activeHomeroomStudents;
     }
     const found = subjectClasses.find((c) => c.id === selectedClassId);
-    if (!found) return students;
+    if (!found) return activeHomeroomStudents;
     return found.studentNames.map((name, idx) => ({
       id: `subj_${found.id}_${idx}`,
       code: `HS${idx + 101}`,
@@ -103,7 +121,7 @@ export function LuckyWheelTab({
       secondRole: '',
       meritPoints: 0,
     })) as StudentRecord[];
-  }, [selectedClassId, subjectClasses, students]);
+  }, [selectedClassId, subjectClasses, activeHomeroomStudents]);
 
   const safeStudents = useMemo(() => sanitizeStudentsForWheel(activeStudents), [activeStudents]);
 
@@ -598,43 +616,68 @@ export function LuckyWheelTab({
             }}
             className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#102744] focus:outline-hidden focus:ring-2 focus:ring-teal-600"
           >
-            <option value="main">Lớp chủ nhiệm ({classConfig.className || '12D6'}) ({students.length} HS)</option>
-            {subjectClasses.map(cls => (
+            <option value="main">
+              Lớp chủ nhiệm ({classConfig.className || 'Lớp'}) ({activeHomeroomStudents.length} HS đang học
+              {withdrawnCount > 0 ? ` • ẩn ${withdrawnCount} chuyển đi/nghỉ học` : ''})
+            </option>
+            {subjectClasses.map((cls) => (
               <option key={cls.id} value={cls.id}>
                 Lớp bộ môn: {cls.className} ({cls.studentNames.length} HS)
               </option>
             ))}
           </select>
           {selectedClassId !== 'main' && (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => {
-                  const cls = subjectClasses.find(c => c.id === selectedClassId);
+                  const cls = subjectClasses.find((c) => c.id === selectedClassId);
                   if (cls) {
+                    setConfirmDeleteClassId(null);
                     setEditingClassItem(cls);
                     setClassNameInput(cls.className);
                     setStudentListText(cls.studentNames.join('\n'));
                     setShowAddClassModal(true);
                   }
                 }}
-                className="px-2 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-1"
               >
-                Sửa lớp
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Sửa</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (window.confirm(`Bạn có chắc muốn xóa lớp bộ môn này?`)) {
-                    setSubjectClasses(prev => prev.filter(c => c.id !== selectedClassId));
-                    setSelectedClassId('main');
-                    onShowToast('Đã xóa lớp bộ môn!');
-                  }
-                }}
-                className="px-2 py-1 rounded-lg border border-rose-200 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-              >
-                Xóa
-              </button>
+              {confirmDeleteClassId === selectedClassId ? (
+                <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                  <span className="text-[11px] font-semibold text-rose-800">Xóa lớp này?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubjectClasses((prev) => prev.filter((c) => c.id !== selectedClassId));
+                      setSelectedClassId('main');
+                      setConfirmDeleteClassId(null);
+                      onShowToast('Đã xóa lớp bộ môn.');
+                    }}
+                    className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold hover:bg-rose-700"
+                  >
+                    Đồng ý
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteClassId(null)}
+                    className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteClassId(selectedClassId)}
+                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-xs font-bold text-rose-700 hover:bg-rose-100 flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa</span>
+                </button>
+              )}
             </div>
           )}
         </div>

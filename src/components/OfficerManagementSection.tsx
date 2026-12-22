@@ -23,6 +23,7 @@ import {
   Link2,
   UserX,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { ROLES } from '../constants/gvcnConstants';
 import {
@@ -1459,66 +1460,101 @@ export function OfficerManagementSection({
             </form>
           )}
 
-          {/* Hộp sửa chức vụ kiêm nhiệm */}
+          {/* Hộp thoại sửa chức vụ kiêm nhiệm (Modal nổi giữa màn hình) */}
           {editingRolesAccount && (
-            <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3">
-              <div className="font-bold text-sm text-[#102744]">
-                Cập nhật / Thu hồi từng chức vụ cho {editingRolesAccount.studentName} (
-                <code>{editingRolesAccount.nickname}</code>)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Chức vụ 1 *</label>
-                  <select
-                    value={editRole1}
-                    onChange={(e) => {
-                      const next = e.target.value as OfficerRoleId;
-                      setEditRole1(next);
-                      if (editRole2 === next) setEditRole2('');
-                    }}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Cập nhật chức vụ cán bộ lớp"
+              onClick={(e) => {
+                if (e.target === e.currentTarget && busyStudentCode !== editingRolesAccount.studentCode) {
+                  setEditingRolesAccount(null);
+                }
+              }}
+            >
+              <div className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-lg p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h4 className="font-bold text-base text-[#102744]">
+                      Cập nhật chức vụ cho {editingRolesAccount.studentName}
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Tài khoản: <code className="font-mono font-bold text-teal-700">{editingRolesAccount.nickname}</code> • Cập nhật trực tiếp trên đám mây, không cần thu hồi hay tạo lại tài khoản.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingRolesAccount(null)}
+                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                    aria-label="Đóng"
                   >
-                    {OFFICER_ROLES.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.title}
-                      </option>
-                    ))}
-                  </select>
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Chức vụ 2 (kiêm nhiệm — chọn &ldquo;Không&rdquo; để thu hồi chức vụ 2)
-                  </label>
-                  <select
-                    value={editRole2}
-                    onChange={(e) => setEditRole2(e.target.value as '' | OfficerRoleId)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+
+                {formError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                    {formError}
+                  </div>
+                )}
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Chức vụ chính *</label>
+                    <select
+                      value={editRole1}
+                      onChange={(e) => {
+                        const next = e.target.value as OfficerRoleId;
+                        setEditRole1(next);
+                        if (editRole2 === next) setEditRole2('');
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-medium"
+                    >
+                      {OFFICER_ROLES.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Chức vụ kiêm nhiệm (tùy chọn — chọn &ldquo;Không kiêm nhiệm&rdquo; để bỏ)
+                    </label>
+                    <select
+                      value={editRole2}
+                      onChange={(e) => setEditRole2(e.target.value as '' | OfficerRoleId)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-medium"
+                    >
+                      <option value="">Không kiêm nhiệm</option>
+                      {OFFICER_ROLES.filter((r) => r.id !== editRole1).map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setEditingRolesAccount(null)}
+                    disabled={busyStudentCode === editingRolesAccount.studentCode}
+                    className="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700"
                   >
-                    <option value="">Không kiêm nhiệm</option>
-                    {OFFICER_ROLES.filter((r) => r.id !== editRole1).map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.title}
-                      </option>
-                    ))}
-                  </select>
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEditedRoles}
+                    disabled={busyStudentCode === editingRolesAccount.studentCode}
+                    className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {busyStudentCode === editingRolesAccount.studentCode ? 'Đang lưu...' : 'Lưu thay đổi chức vụ'}
+                  </button>
                 </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingRolesAccount(null)}
-                  className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveEditedRoles}
-                  disabled={busyStudentCode === editingRolesAccount.studentCode}
-                  className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold"
-                >
-                  Lưu thay đổi chức vụ
-                </button>
               </div>
             </div>
           )}

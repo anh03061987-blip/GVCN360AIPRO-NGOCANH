@@ -311,7 +311,7 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
   const verifyIdTokenFn = options?.verifyIdToken ?? ((token: string) => adminAuth.verifyIdToken(token));
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   // Proxy-safe RPC envelope dispatcher for Cloud Run / AI Studio reverse proxies that
   // block Authorization/custom headers or inspect JSON bodies/paths for JWTs & API keys with HTTP 403 HTML.
@@ -2537,11 +2537,13 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         return;
       }
 
-      const { prompt, classId, ownerUid, model } = req.body as {
+      const { prompt, classId, ownerUid, model, images, responseFormat } = req.body as {
         prompt?: string;
         classId?: string;
         ownerUid?: string;
         model?: string;
+        images?: Array<{ mimeType?: unknown; data?: unknown }>;
+        responseFormat?: 'json' | 'text';
       };
       if (classId || ownerUid) {
         const classCheck = await verifyTeacherClassOwnership(req.authUser!, classId, ownerUid);
@@ -2554,20 +2556,63 @@ export function createApiApp(options?: ApiAppOptions): express.Express {
         res.status(400).json({ error: 'Thiếu nội dung dữ liệu đầu vào để phân tích.', code: 'GEMINI_INVALID_REQUEST' });
         return;
       }
+
+      const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+      const MAX_IMAGES = 6;
+      const MAX_IMAGE_BASE64_LEN = 5_500_000; // ~4MB decoded
+      const validatedImageParts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+
+      if (images !== undefined) {
+        if (!Array.isArray(images) || images.length > MAX_IMAGES) {
+          res.status(400).json({
+            error: `Chỉ hỗ trợ tối đa ${MAX_IMAGES} ảnh mỗi lần quét.`,
+            code: 'GEMINI_INVALID_REQUEST',
+          });
+          return;
+        }
+        for (const img of images) {
+          const mimeType = typeof img?.mimeType === 'string' ? img.mimeType.trim().toLowerCase() : '';
+          const rawData = typeof img?.data === 'string' ? img.data.trim().replace(/^data:[^;]+;base64,/i, '') : '';
+          if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+            res.status(400).json({
+              error: 'Định dạng ảnh không hợp lệ. Chỉ chấp nhận JPG, PNG hoặc WebP.',
+              code: 'GEMINI_INVALID_REQUEST',
+            });
+            return;
+          }
+          if (!rawData || rawData.length > MAX_IMAGE_BASE64_LEN || !/^[A-Za-z0-9+/=]+$/.test(rawData)) {
+            res.status(400).json({
+              error: 'Dữ liệu ảnh không hợp lệ hoặc vượt quá dung lượng cho phép (4MB/ảnh).',
+              code: 'GEMINI_INVALID_REQUEST',
+            });
+            return;
+          }
+          validatedImageParts.push({ inlineData: { mimeType, data: rawData } });
+        }
+      }
+
       const safePrompt = redactSensitivePiiForAi(prompt);
       promptChars = safePrompt.length;
       const activeModel = resolveEffectiveGeminiModel(model);
+
+      const contentsPayload =
+        validatedImageParts.length > 0
+          ? [{ text: safePrompt }, ...validatedImageParts]
+          : safePrompt;
 
       const totalTimeoutMs = computeGeminiBudgetMs(timing.requestStartedAtMs);
       const response = await generateContentWithRetry(
         resolved.ai,
         {
           model: activeModel,
-          contents: safePrompt,
+          contents: contentsPayload,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(responseFormat === 'json' ? { responseMimeType: 'application/json' } : {}),
             systemInstruction:
-              'Bạn là chuyên gia tư vấn sư phạm cho Giáo viên Chủ nhiệm THPT tại Việt Nam. Chỉ phân tích dựa trên dữ liệu đã xác nhận được cung cấp, tuyệt đối không bịa thêm số liệu và không tự ý kết luận xếp loại rèn luyện thay giáo viên.',
+              validatedImageParts.length > 0
+                ? 'Bạn là trợ lý OCR đọc danh sách học sinh từ ảnh chụp màn hình vnEdu hoặc ảnh danh sách giấy của Giáo viên Chủ nhiệm Việt Nam. Chỉ trích xuất thông tin nhìn thấy rõ trong ảnh, tuyệt đối không bịa thêm tên học sinh hoặc mã học sinh.'
+                : 'Bạn là chuyên gia tư vấn sư phạm cho Giáo viên Chủ nhiệm THPT tại Việt Nam. Chỉ phân tích dựa trên dữ liệu đã xác nhận được cung cấp, tuyệt đối không bịa thêm số liệu và không tự ý kết luận xếp loại rèn luyện thay giáo viên.',
           },
         },
         {

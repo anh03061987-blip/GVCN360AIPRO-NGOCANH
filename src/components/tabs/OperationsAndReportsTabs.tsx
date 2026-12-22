@@ -2901,6 +2901,10 @@ interface ConfigTabProps {
   classWorkspaceId: string;
   onSaveConfig: (e: React.FormEvent) => void;
   onSwitchWorkspace: (ws: SavedWorkspace) => void;
+  emulationMenuMode?: 'abc' | 'flexible_points' | 'unknown';
+  historyMenuOpen?: boolean;
+  onToggleHistoryMenu?: () => void;
+  onOpenEmulationConfig?: () => void;
 }
 
 export function ConfigTab({
@@ -2913,7 +2917,12 @@ export function ConfigTab({
   classWorkspaceId,
   onSaveConfig,
   onSwitchWorkspace,
+  emulationMenuMode = 'unknown',
+  historyMenuOpen = false,
+  onToggleHistoryMenu,
+  onOpenEmulationConfig,
 }: ConfigTabProps) {
+  const [backupOpen, setBackupOpen] = React.useState(false);
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
@@ -3045,6 +3054,59 @@ export function ConfigTab({
           </div>
         )}
       </form>
+
+      {activeRoleId === 'gvcn' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setBackupOpen((v) => !v)}
+            className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-slate-50 transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-slate-500" />
+              <span className="text-sm font-bold text-slate-800">
+                Phương thức dự phòng (A/B/C &amp; Điểm danh cũ)
+              </span>
+            </div>
+            <span className="text-xs font-semibold text-slate-500">
+              {backupOpen ? 'Thu gọn' : 'Mở rộng'}
+            </span>
+          </button>
+          {backupOpen && (
+            <div className="px-5 pb-5 pt-2 border-t border-slate-100 space-y-3 text-xs text-slate-600">
+              <p>
+                Giao diện hiện ưu tiên <strong>Thi đua linh hoạt 360</strong> để gọn gàng khi trình chiếu và sử dụng hằng ngày. Toàn bộ dữ liệu lịch sử A/B/C và Điểm danh cũ vẫn được giữ nguyên an toàn.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {onToggleHistoryMenu && emulationMenuMode !== 'unknown' && (
+                  <button
+                    type="button"
+                    onClick={onToggleHistoryMenu}
+                    className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors ${
+                      historyMenuOpen
+                        ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                        : 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
+                    }`}
+                  >
+                    {historyMenuOpen
+                      ? 'Ẩn lại menu A/B/C & Điểm danh cũ'
+                      : 'Hiện lại menu A/B/C & Điểm danh cũ để đối chiếu'}
+                  </button>
+                )}
+                {onOpenEmulationConfig && (
+                  <button
+                    type="button"
+                    onClick={onOpenEmulationConfig}
+                    className="px-3.5 py-2 rounded-xl bg-[#102744] hover:bg-slate-800 text-white text-xs font-bold"
+                  >
+                    Mở Quy chế thi đua
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
