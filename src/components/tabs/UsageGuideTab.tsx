@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import type { EmulationMenuMode } from '../../utils/flexibleEmulation';
 
+const SHOW_VIDEO_GUIDE = false;
+
 interface UsageGuideTabProps {
   roles: readonly string[];
   mode: EmulationMenuMode;
@@ -121,7 +123,6 @@ function convertToEmbedUrl(url: string): string {
   if (!url) return '';
   const trimmed = url.trim();
   if (trimmed.includes('embed/')) return trimmed;
-  // YouTube watch link
   if (trimmed.includes('youtube.com/watch?v=')) {
     const v = trimmed.split('watch?v=')[1]?.split('&')[0];
     if (v) return `https://www.youtube.com/embed/${v}`;
@@ -130,7 +131,6 @@ function convertToEmbedUrl(url: string): string {
     const v = trimmed.split('youtu.be/')[1]?.split('?')[0];
     if (v) return `https://www.youtube.com/embed/${v}`;
   }
-  // Google Drive preview link
   if (trimmed.includes('drive.google.com') && trimmed.includes('/view')) {
     return trimmed.replace('/view', '/preview');
   }
@@ -147,8 +147,6 @@ export default function UsageGuideTab({
   workspaceId = 'default_ws',
   teacherName = 'GVCN'
 }: UsageGuideTabProps) {
-  // Determine initial main tab: if teacher (and not previewing officer role), default to 'teacher' or 'videos'. Otherwise default to officer role tab if officer.
-  const isOfficerLogin = !teacher || roles.some(r => r !== 'gvcn' && r !== 'test_mode');
   const [activeMainTab, setActiveMainTab] = useState<'teacher' | 'officer' | 'videos'>('teacher');
   const [selectedOfficerRole, setSelectedOfficerRole] = useState<string>(() => {
     if (roles.includes('lop_truong')) return 'lop_truong';
@@ -163,10 +161,18 @@ export default function UsageGuideTab({
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     t1: true,
     t2: true,
-    o1: true
+    t3: true,
+    t4: true,
+    t5: true,
+    o1: true,
+    o2: true,
+    o3: true,
+    o4: true,
+    o5: true,
+    o6: true,
+    o7: true
   });
 
-  // Video links customization state persisted in localStorage
   const videoStorageKey = `gvcn360_guide_videos_${workspaceId}`;
   const [customVideoLinks, setCustomVideoLinks] = useState<Record<string, string>>(() => {
     try {
@@ -253,23 +259,24 @@ export default function UsageGuideTab({
             }`}
           >
             <Users className="w-4 h-4 text-teal-400" />
-            Sổ tay Cán bộ lớp & Học sinh
+            Sổ tay Cán bộ lớp &amp; Học sinh
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveMainTab('videos')}
-            className={`px-4 py-2.5 rounded-xl text-sm font-extrabold transition-all flex items-center gap-2 ${
-              activeMainTab === 'videos'
-                ? 'bg-[#102744] text-white shadow-sm'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <Video className="w-4 h-4 text-teal-400" />
-            Video & Hỏi đáp nhanh (FAQ)
-          </button>
+          {SHOW_VIDEO_GUIDE && (
+            <button
+              type="button"
+              onClick={() => setActiveMainTab('videos')}
+              className={`px-4 py-2.5 rounded-xl text-sm font-extrabold transition-all flex items-center gap-2 ${
+                activeMainTab === 'videos'
+                  ? 'bg-[#102744] text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <Video className="w-4 h-4 text-teal-400" />
+              Video &amp; Hỏi đáp nhanh (FAQ)
+            </button>
+          )}
         </div>
 
-        {/* Global Search Input */}
         <div className="relative w-full md:w-72">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
           <input
@@ -297,7 +304,7 @@ export default function UsageGuideTab({
             </div>
           </div>
 
-          {/* Section 1: Thiết lập đầu năm */}
+          {/* Section 1: Thiết lập đầu năm & Tải danh sách học sinh */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <button
               type="button"
@@ -306,56 +313,67 @@ export default function UsageGuideTab({
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">1</div>
-                <span>Thiết lập đầu năm & Nhập danh sách học sinh (Excel / Thủ công)</span>
+                <span>Bước 1 (GVCN) — Chuẩn bị &amp; Tải danh sách học sinh + Phân tổ cực nhanh (Hỗ trợ 2 cách)</span>
               </div>
               {expandedSections.t1 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
             </button>
             {expandedSections.t1 && (
               <div className="p-6 space-y-5 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
                 <div className="space-y-4">
+                  {/* Cách 1 */}
                   <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
                     <h4 className="font-extrabold text-[#102744] flex items-center gap-2 text-base">
-                      <CheckCircle2 className="w-5 h-5 text-teal-600" /> Bước 1 — Chuẩn bị và tải danh sách học sinh từ Excel (vnEdu)
+                      <CheckCircle2 className="w-5 h-5 text-teal-600" /> Cách 1 (Truyền thống): Tải file Excel từ vnEdu &amp; Bổ sung cột
                     </h4>
                     <ul className="list-disc pl-5 space-y-2">
                       <li>
-                        <strong>Nguồn file Excel:</strong> Giáo viên sử dụng file Excel danh sách lớp có sẵn hoặc tải trực tiếp từ hệ thống <strong>vnEdu</strong> theo đường dẫn chuẩn: <br />
+                        <strong>Nguồn file Excel:</strong> Giáo viên sử dụng file Excel danh sách lớp có sẵn hoặc tải trực tiếp từ hệ thống <strong>vnEdu</strong> theo đúng đường dẫn: <br />
                         <code className="bg-teal-50 text-teal-900 px-2 py-1 rounded font-semibold border border-teal-200 inline-block mt-1">Start → Quản lí học sinh → Hồ sơ học sinh → chọn học sinh đúng lớp mình chủ nhiệm → Xuất Excel</code>
                       </li>
                       <li>
-                        <strong>Bổ sung 2 cột quan trọng trước khi tải lên:</strong>
+                        <strong>Bổ sung 2 cột trước khi tải lên:</strong>
                         <div className="grid md:grid-cols-2 gap-3 mt-2">
                           <div className="bg-white p-3 rounded-xl border border-slate-200">
-                            <strong className="text-[#102744]">Cột `Tổ`:</strong> Điền số tổ tương ứng của từng học sinh (ví dụ: <code className="bg-slate-100 px-1 rounded">1, 2, 3, 4</code> hoặc <code className="bg-slate-100 px-1 rounded">Tổ 1</code>).
+                            <strong className="text-[#102744]">Cột `Tổ`:</strong> Điền số tổ tương ứng của từng thành viên (<code className="bg-slate-100 px-1 rounded">1, 2, 3, 4</code> hoặc <code className="bg-slate-100 px-1 rounded">Tổ 1..Tổ 4</code>).
                           </div>
                           <div className="bg-white p-3 rounded-xl border border-slate-200">
                             <strong className="text-[#102744]">Cột `Chức vụ`:</strong> Điền chức vụ cho Ban cán sự lớp (<code className="bg-slate-100 px-1 rounded">Lớp trưởng</code>, <code className="bg-slate-100 px-1 rounded">Phó lao động</code>, <code className="bg-slate-100 px-1 rounded">Thủ quỹ</code>, <code className="bg-slate-100 px-1 rounded">Bí thư</code>, <code className="bg-slate-100 px-1 rounded">Tổ trưởng</code>; học sinh thường để trống).
                           </div>
                         </div>
                       </li>
-                      <li><strong>Lợi ích:</strong> Chỉ cần tải lên 1 lần, hệ thống tự động nhận diện, phân tổ và gán chức vụ đồng loạt mà GV không phải thao tác thủ công từng dòng.</li>
                     </ul>
                   </div>
 
-                  <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-3">
-                    <h4 className="font-extrabold text-[#102744] flex items-center gap-2 text-base">
-                      <CheckCircle2 className="w-5 h-5 text-teal-600" /> Bước 2 — Phân quyền 9 vị trí & Cấp tài khoản Cán bộ lớp
-                    </h4>
-                    <p>Sau khi danh sách học sinh đã được nhập thành công:</p>
-                    <ol className="list-decimal pl-5 space-y-2">
-                      <li>Vào mục <strong>Phân quyền 9 vị trí</strong> → chọn <strong>Quản lí tài khoản cán bộ lớp</strong>.</li>
+                  {/* Cách 2: Khuyên dùng AI */}
+                  <div className="bg-gradient-to-r from-teal-50 via-emerald-50 to-sky-50 p-5 rounded-2xl border-2 border-teal-400 shadow-sm space-y-3">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-600 text-white text-xs font-bold uppercase tracking-wide">
+                      <Sparkles className="w-3.5 h-3.5" /> Cách 2 (Cực nhanh — Khuyên dùng): Quét ảnh danh sách bằng AI
+                    </div>
+                    <ol className="list-decimal pl-5 space-y-2 text-slate-800">
                       <li>
-                        <strong>Cách đặt tài khoản (nickname) ngắn gọn, dễ nhớ theo cú pháp lớp + chức vụ:</strong>
-                        <div className="flex flex-wrap gap-2 mt-1">
-                          <span className="bg-white px-2 py-1 rounded border text-xs font-mono font-bold text-[#102744]">12d6.lt (Lớp trưởng)</span>
-                          <span className="bg-white px-2 py-1 rounded border text-xs font-mono font-bold text-[#102744]">12d6.tt1 (Tổ trưởng 1)</span>
-                          <span className="bg-white px-2 py-1 rounded border text-xs font-mono font-bold text-[#102744]">12d6.tq (Thủ quỹ)</span>
-                          <span className="bg-white px-2 py-1 rounded border text-xs font-mono font-bold text-[#102744]">12d6.bt (Bí thư)</span>
-                          <span className="bg-white px-2 py-1 rounded border text-xs font-mono font-bold text-[#102744]">12d6.pld (Phó lao động)</span>
-                        </div>
+                        <strong>Chuẩn bị ảnh:</strong> Ảnh chụp danh sách giấy đã có phân tổ &amp; cán sự lớp, HOẶC truy cập vnEdu chọn <code className="bg-white px-1.5 py-0.5 rounded border">Sổ chủ nhiệm → Quản lí lớp → Quản lí danh sách tổ</code>.
                       </li>
-                      <li>Cấp mật khẩu khởi tạo chung (ví dụ: <code className="bg-white px-1.5 py-0.5 rounded border font-bold text-teal-700">ngocanh123@</code>), sau đó bàn giao thông tin đăng nhập cho các bạn cán bộ lớp để vào thao tác ngay.</li>
+                      <li>
+                        <strong>Mẹo thu nhỏ màn hình:</strong> Nếu danh sách 1 tổ dài không hiện đủ trên màn hình, hãy giữ phím <code className="bg-white px-1.5 py-0.5 rounded border font-bold">Ctrl</code> + lăn con lăn chuột để thu nhỏ trang web vừa khung hình.
+                      </li>
+                      <li>
+                        <strong>Chụp màn hình 4 tổ:</strong> Bấm tổ hợp phím <code className="bg-white px-1.5 py-0.5 rounded border font-bold">Windows + Shift + S</code> (hoặc phím <code className="bg-white px-1.5 py-0.5 rounded border font-bold">Print Screen</code>) chụp lần lượt <strong>4 ảnh cho 4 tổ</strong>. <em>Lưu ý: ảnh chụp màn hình trên Windows thường tự lưu trong thư mục `Pictures` (hoặc `Pictures → Screenshots`).</em>
+                      </li>
+                      <li>
+                        <strong>Thao tác trên app:</strong> Mở tab <strong>Hồ sơ học sinh</strong> trên app → bấm nút <strong>Quét ảnh danh sách (AI)</strong> → chọn đúng 4 ảnh 4 tổ → bấm <strong>Phân tích bằng AI</strong>.
+                      </li>
+                      <li>
+                        <strong>Kiểm tra &amp; Lưu:</strong> Hệ thống hiện bảng xem trước danh sách đã tự phân theo từng tổ → GV chọn nhanh <strong>Chức vụ</strong> cho cán sự lớp (nếu cần) → bấm <strong>Xác nhận cập nhật</strong> (hệ thống giữ nguyên 100% Ngày sinh, Mã MOET, SĐT phụ huynh).
+                      </li>
                     </ol>
+                  </div>
+
+                  {/* Xử lý nghỉ học giữa năm */}
+                  <div className="bg-amber-50/70 p-4 rounded-2xl border border-amber-200 space-y-2">
+                    <h5 className="font-extrabold text-amber-900">Xử lý học sinh nghỉ học / chuyển trường giữa năm</h5>
+                    <p className="text-xs text-amber-900 leading-relaxed">
+                      Tuyệt đối không bấm nút Xóa (thùng rác đỏ) để tránh làm mất điểm số và lịch sử các tuần trước. Thay vào đó, bấm cây bút <strong>Sửa</strong> ở dòng học sinh đó → chọn trạng thái <strong>Đã nghỉ / Chuyển đi</strong> kèm <strong>Ngày hiệu lực nghỉ</strong>. Hệ thống sẽ tự động giữ nguyên hồ sơ lịch sử, ẩn học sinh khỏi các bảng ghi nhận tuần từ ngày nghỉ trở đi và cập nhật sĩ số "đang học" chính xác.
+                    </p>
                   </div>
                 </div>
 
@@ -366,18 +384,15 @@ export default function UsageGuideTab({
                       onClick={() => onNavigate('students')}
                       className="bg-[#102744] text-white px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-[#0b3c5d] inline-flex items-center gap-1.5 shadow-xs"
                     >
-                      Mở Hồ sơ học sinh & Quản lý tài khoản ngay →
+                      Mở Hồ sơ học sinh ngay →
                     </button>
                   </div>
                 )}
-                <div className="border-l-4 border-teal-600 pl-4 py-1 text-slate-600 italic text-xs">
-                  💡 <strong>Bảo mật & Biến động sĩ số:</strong> Số điện thoại phụ huynh được tự động tách riêng vào vùng PII mã hóa. Bạn có thể thêm học sinh mới hoặc chuyển lớp theo ngày hiệu lực bất cứ lúc nào.
-                </div>
               </div>
             )}
           </div>
 
-          {/* Section 2: Kết nối Gemini AI */}
+          {/* Section 2: Phân quyền 9 vị trí & Kiêm nhiệm */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <button
               type="button"
@@ -386,36 +401,32 @@ export default function UsageGuideTab({
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">2</div>
-                <span>Kết nối Trợ lý AI Gemini cá nhân (Miễn phí & Bảo mật)</span>
+                <span>Bước 2 (GVCN) — Phân quyền 9 vị trí &amp; Kiêm nhiệm 2 chức vụ trên 1 tài khoản</span>
               </div>
               {expandedSections.t2 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
             </button>
             {expandedSections.t2 && (
               <div className="p-6 space-y-4 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
-                <p>GVCN 360 AI PRO tích hợp mô hình Gemini Flash mới nhất giúp tự động tổng hợp nhận xét học bạ, soạn tin nhắn trao đổi phụ huynh và gợi ý giải pháp giáo dục học sinh.</p>
-                <div className="grid md:grid-cols-4 gap-3">
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    <span className="font-extrabold text-teal-700 block mb-1">Bước 1</span>
-                    Truy cập <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-teal-600 underline font-semibold">aistudio.google.com/apikey</a> bằng tài khoản Google.
-                  </div>
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    <span className="font-extrabold text-teal-700 block mb-1">Bước 2</span>
-                    Bấm <strong>Create API Key</strong> trong Google Cloud Project bất kỳ (hoặc tạo mới tự động).
-                  </div>
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    <span className="font-extrabold text-teal-700 block mb-1">Bước 3</span>
-                    Copy chuỗi khóa API (bắt đầu bằng <code className="bg-white px-1 py-0.5 rounded border">AIza...</code>).
-                  </div>
-                  <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                    <span className="font-extrabold text-teal-700 block mb-1">Bước 4</span>
-                    Mở biểu tượng <strong>Cài đặt AI</strong> trên thanh công cụ của app và dán key vào để xác thực.
-                  </div>
+                <p>Hệ thống hỗ trợ 9 vị trí cán sự lớp chuyên biệt:</p>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-2 font-semibold text-xs">
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">1. Lớp trưởng (lop_truong)</span>
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">2. Phó lao động (pho_lao_dong)</span>
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">3. Thủ quỹ (thu_quy)</span>
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">4. Bí thư Chi đoàn (bi_thu)</span>
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">5–8. Tổ trưởng Tổ 1–4 (to_truong_1..4)</span>
+                  <span className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">9. Giáo viên chủ nhiệm (gvcn)</span>
+                </div>
+                <div className="bg-teal-50 p-4 rounded-xl border border-teal-200 space-y-2">
+                  <strong className="text-teal-900">Tính năng kiêm nhiệm 2 chức vụ:</strong>
+                  <p className="text-xs text-teal-800">
+                    Một học sinh có thể đảm nhiệm đồng thời 2 vai trò trên cùng 1 tài khoản duy nhất (ví dụ: Vừa là <strong>Lớp trưởng</strong> vừa kiêm nhiệm <strong>Tổ trưởng Tổ 3</strong>). Khi đăng nhập, em đó sẽ thấy đầy đủ các menu của cả 2 phân quyền mà không cần tạo nhiều tài khoản.
+                  </p>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Section 3: Quản lý Tuần học & Chế độ Thi đua */}
+          {/* Section 3: Quy chế thi đua 360 & Xếp loại Rèn luyện */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <button
               type="button"
@@ -424,31 +435,22 @@ export default function UsageGuideTab({
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">3</div>
-                <span>Quản lý Tuần học & Chuyển đổi phương thức Thi đua (A/B/C vs 360)</span>
+                <span>Bước 3 (GVCN) — Vận hành Quy chế thi đua 360, Duyệt 1 chạm &amp; Thông tư 22</span>
               </div>
               {expandedSections.t3 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
             </button>
             {expandedSections.t3 && (
               <div className="p-6 space-y-4 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
-                <p>Hệ thống tự động nhận diện tuần học hiện hành dựa trên mốc thời gian khai giảng của lớp. Bạn có thể bấm nút <strong>"Đặt làm tuần hiện hành"</strong> tại bất kỳ thời điểm nào.</p>
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
-                    <h4 className="font-bold text-[#102744]">Thi đua A/B/C</h4>
-                    <p className="text-xs text-slate-600">Phù hợp khi tổng kết theo mức A, B, C dựa trên tiêu chuẩn thiết lập sẵn. Giáo viên đối chiếu minh chứng và quyết định xếp loại.</p>
-                  </div>
-                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
-                    <h4 className="font-bold text-[#102744]">Thi đua linh hoạt 360</h4>
-                    <p className="text-xs text-slate-600">Phù hợp khi cần tích lũy điểm số chi tiết từng lỗi, điểm cộng/trừ và xếp hạng 4 tổ theo thời gian thực (ví dụ: 100 điểm nền trừ lỗi trừ điểm).</p>
-                  </div>
-                </div>
-                <p className="text-xs font-semibold text-teal-800 bg-teal-50 p-3 rounded-xl border border-teal-200">
-                  🔒 <strong>Cam kết dữ liệu:</strong> Việc chuyển đổi qua lại giữa 2 phương thức hoàn toàn không làm mất mát dữ liệu lịch sử đã lưu trước đó.
-                </p>
+                <ol className="list-decimal pl-5 space-y-2">
+                  <li><strong>Cài đặt Quy chế:</strong> Vào tab <strong>Quy chế thi đua</strong> để tùy chỉnh điểm nền (mặc định 100đ), mức trừ điểm các lỗi vi phạm và điểm cộng phát biểu.</li>
+                  <li><strong>Trung tâm kiểm duyệt 1 chạm:</strong> GVCN mở tab Kiểm duyệt, xem danh sách chờ duyệt từ 4 tổ. Hệ thống hỗ trợ xử lý 1 chạm cho các trường hợp đặc biệt (<code className="bg-slate-100 px-1 rounded font-bold">Vắng CP 0đ</code>, <code className="bg-slate-100 px-1 rounded font-bold">Vắng KP</code>, <code className="bg-slate-100 px-1 rounded font-bold">Vi phạm đặc biệt</code>).</li>
+                  <li><strong>Xếp loại Rèn luyện (Hạnh kiểm) Thông tư 22:</strong> Tại tab <strong>Hồ sơ Rèn luyện 360</strong>, hệ thống tự động tổng hợp điểm rèn luyện HK I, HK II và Cả năm theo các mức (Tốt, Khá, Đạt, Chưa đạt) kèm chức năng xuất Excel đối chiếu vnEdu.</li>
+                </ol>
               </div>
             )}
           </div>
 
-          {/* Section 4: Kiểm duyệt & Chốt sổ */}
+          {/* Section 4: Môn tôi dạy, Vòng quay & AI */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <button
               type="button"
@@ -457,365 +459,146 @@ export default function UsageGuideTab({
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">4</div>
-                <span>Quy trình Trung tâm Kiểm duyệt & Tổng hợp Sổ tuần</span>
+                <span>Bước 4 (GVCN) — Môn tôi dạy, Vòng quay may mắn &amp; Kết nối Gemini AI</span>
               </div>
               {expandedSections.t4 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
             </button>
             {expandedSections.t4 && (
               <div className="p-6 space-y-4 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
-                <p>Tại <strong>Trung tâm kiểm duyệt</strong>, GVCN xem xét các phiếu đề xuất do Cán bộ lớp (Lớp trưởng, Tổ trưởng, Thủ quỹ, Bí thư) gửi lên theo thời gian thực.</p>
-                <ol className="list-decimal pl-5 space-y-2">
-                  <li><strong>Kiểm tra chi tiết:</strong> Xem minh chứng, nội dung vi phạm hoặc khoản thu/chi quỹ lớp.</li>
-                  <li><strong>Phê duyệt / Từ chối / Yêu cầu sửa:</strong> Bấm Duyệt để cập nhật điểm thi đua hoặc số dư quỹ, hoặc bấm Yêu cầu sửa đổi kèm góp ý nếu phát hiện sai sót.</li>
-                  <li><strong>Xuất báo cáo:</strong> Tải xuống bảng tổng kết tuần / học kỳ dưới định dạng Excel hoặc PDF để lưu trữ hồ sơ chủ nhiệm.</li>
-                </ol>
-                {availableTabs.some(t => t.id === 'moderation') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('moderation')}
-                    className="mt-2 inline-flex items-center gap-2 bg-[#102744] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#0b3c5d]"
-                  >
-                    Mở Trung tâm kiểm duyệt ngay →
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Section 5: Góc Kỉ niệm lớp */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <button
-              type="button"
-              onClick={() => toggleSection('t5')}
-              className="w-full p-5 bg-slate-50 hover:bg-slate-100/80 flex items-center justify-between text-left font-extrabold text-slate-800 text-base"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">5</div>
-                <span>Quản lý Hoạt động & Góc Kỉ niệm lớp (Yearbook)</span>
-              </div>
-              {expandedSections.t5 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
-            </button>
-            {expandedSections.t5 && (
-              <div className="p-6 space-y-4 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
-                <p>Nơi lưu giữ những khoảnh khắc đẹp của tập thể lớp. Cán bộ lớp và học sinh có thể gửi ảnh sinh hoạt, ngoại khóa; GVCN kiểm duyệt và hiển thị lên bộ sưu tập chung.</p>
-                <p>Bạn cũng có thể xem ảnh chế độ phóng to 100% sắc nét và xuất file Kỷ yếu lớp học dạng PDF khi kết thúc năm học.</p>
-                {availableTabs.some(t => t.id === 'class_memories') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('class_memories')}
-                    className="inline-flex items-center gap-2 bg-teal-700 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-teal-800"
-                  >
-                    Khám phá Góc Kỉ niệm lớp →
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Section 6: Vòng quay may mắn & Công cụ dạy học */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <button
-              type="button"
-              onClick={() => toggleSection('t6')}
-              className="w-full p-5 bg-slate-50 hover:bg-slate-100/80 flex items-center justify-between text-left font-extrabold text-slate-800 text-base"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#102744] text-white flex items-center justify-center text-sm">6</div>
-                <span>Vòng quay may mắn & Quản lý danh sách lớp bộ môn</span>
-              </div>
-              {expandedSections.t6 ? <ChevronUp className="w-5 h-5 text-slate-500" /> : <ChevronDown className="w-5 h-5 text-slate-500" />}
-            </button>
-            {expandedSections.t6 && (
-              <div className="p-6 space-y-4 text-sm text-slate-700 leading-relaxed border-t border-slate-100">
-                <p>Công cụ hỗ trợ giáo viên gọi tên học sinh trả bài ngẫu nhiên trong giờ dạy cực kỳ sinh động:</p>
-                <ul className="list-disc pl-5 space-y-1.5">
-                  <li><strong>Quản lý lớp bộ môn:</strong> Bấm <strong>+ Thêm lớp bộ môn</strong> phía trên vòng quay để dán danh sách học sinh từ Excel (mỗi học sinh một dòng) cho các lớp khác mà bạn đang giảng dạy.</li>
-                  <li><strong>Cấu hình quay:</strong> Lọc quay toàn bộ lớp hoặc loại trừ học sinh vừa được gọi, tùy chỉnh hiệu ứng âm thanh và ánh sáng sinh động.</li>
-                </ul>
-                {availableTabs.some(t => t.id === 'lucky_wheel') && (
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('lucky_wheel')}
-                    className="mt-2 inline-flex items-center gap-2 bg-teal-700 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-teal-800"
-                  >
-                    Mở Vòng quay may mắn →
-                  </button>
-                )}
+                <p><strong>Vòng quay may mắn:</strong> Công cụ gọi tên học sinh ngẫu nhiên cực kỳ sinh động trong giờ dạy môn học. GVCN có thể bấm <code className="bg-slate-100 px-1 rounded">+ Thêm lớp bộ môn</code> để dán danh sách lớp bộ môn khác (Tin học, Lịch sử,...) vào quay số độc lập.</p>
+                <p><strong>Cài đặt Gemini AI cá nhân:</strong> Lấy khóa API miễn phí từ <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-teal-600 underline font-semibold">Google AI Studio</a> và dán vào bảng cài đặt AI để kích hoạt Trợ lý nhận xét học bạ tự động.</p>
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* AREA 2: OFFICER & STUDENT GUIDE */}
+      {/* AREA 2: CLASS OFFICER & STUDENT MANUAL */}
       {activeMainTab === 'officer' && (
         <div className="space-y-6">
-          <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="p-3 bg-blue-600 text-white rounded-xl">
-                <Users className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="font-extrabold text-blue-900 text-base">Sổ tay nghiệp vụ dành cho Cán bộ lớp & Học sinh</h3>
-                <p className="text-blue-800 text-sm mt-0.5">Chọn đúng vai trò của bạn để xem hướng dẫn thao tác chi tiết từng bước.</p>
-              </div>
+          <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-5 flex items-start gap-4">
+            <div className="p-3 bg-indigo-600 text-white rounded-xl">
+              <Users className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-indigo-900 text-base">Sổ tay nghiệp vụ Ban Cán sự lớp &amp; Học sinh</h3>
+              <p className="text-indigo-800 text-sm mt-1 leading-relaxed">
+                Hướng dẫn chi tiết từng bước cho Lớp trưởng, 4 Tổ trưởng, Phó lao động, Thủ quỹ, Bí thư Chi đoàn và Góc Kỉ niệm lớp.
+              </p>
             </div>
           </div>
 
-          {/* Officer role selector buttons */}
-          <div className="flex flex-wrap gap-2">
+          {/* Role switcher pills */}
+          <div className="flex flex-wrap gap-2 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
             {[
-              { id: 'lop_truong', label: '👑 Lớp trưởng' },
-              { id: 'to_truong', label: '👥 4 Tổ trưởng' },
-              { id: 'pho_lao_dong', label: '🧹 Phó lao động' },
-              { id: 'thu_quy', label: '💰 Thủ quỹ lớp' },
-              { id: 'bi_thu', label: '⭐ Bí thư Chi đoàn' }
-            ].map(role => (
+              { id: 'to_truong', label: '4 Tổ trưởng' },
+              { id: 'lop_truong', label: 'Lớp trưởng' },
+              { id: 'pho_lao_dong', label: 'Phó lao động' },
+              { id: 'thu_quy', label: 'Thủ quỹ lớp' },
+              { id: 'bi_thu', label: 'Bí thư Chi đoàn' },
+            ].map(r => (
               <button
-                key={role.id}
+                key={r.id}
                 type="button"
-                onClick={() => setSelectedOfficerRole(role.id)}
-                className={`px-4 py-2.5 rounded-xl text-sm font-extrabold transition-all ${
-                  selectedOfficerRole === role.id
-                    ? 'bg-[#006B55] text-white shadow-sm'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                onClick={() => setSelectedOfficerRole(r.id)}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                  selectedOfficerRole === r.id
+                    ? 'bg-[#102744] text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {role.label}
+                {r.label}
               </button>
             ))}
           </div>
 
-          {/* Role specific guide content */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
-            {selectedOfficerRole === 'lop_truong' && (
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <Award className="w-5 h-5 text-teal-600" /> Hướng dẫn nhiệm vụ Lớp trưởng
-                </h3>
-                <ol className="list-decimal pl-5 space-y-2 text-sm text-slate-700 leading-relaxed">
-                  <li><strong>Điểm danh hằng ngày:</strong> Mở phân hệ Điểm danh lớp, cập nhật chính xác số lượng vắng có phép và không phép của từng buổi học.</li>
-                  <li><strong>Theo dõi tiến độ 4 tổ:</strong> Kiểm tra xem các tổ trưởng đã hoàn thành việc ghi nhận thi đua và nộp phiếu tổng hợp tuần hay chưa.</li>
-                  <li><strong>Báo cáo tuần:</strong> Phối hợp cùng GVCN tổng kết các chỉ số thi đua để đọc trước lớp trong buổi sinh hoạt cuối tuần.</li>
-                </ol>
-                {availableTabs.some(t => t.id === 'monitor_overview') && (
-                  <button type="button" onClick={() => onNavigate('monitor_overview')} className="mt-2 bg-[#102744] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#0b3c5d]">
-                    Vào không gian Lớp trưởng →
-                  </button>
-                )}
-              </div>
-            )}
+          {/* Role manuals */}
+          {selectedOfficerRole === 'to_truong' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-sm text-slate-700 leading-relaxed shadow-xs">
+              <h4 className="font-extrabold text-[#102744] text-lg flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-teal-600" /> Sổ tay 4 Tổ trưởng — Ghi nhận Thi đua 360 &amp; Nộp phiếu tuần
+              </h4>
+              <ol className="list-decimal pl-5 space-y-2.5">
+                <li><strong>Đăng nhập tài khoản tổ:</strong> Nhập nickname được GVCN cấp (ví dụ <code className="bg-slate-100 px-1 rounded font-mono font-bold">12d6.tt1</code>) và mật khẩu khởi tạo để vào không gian riêng của Tổ.</li>
+                <li><strong>Chọn tuần &amp; Ngày ghi nhận:</strong> Hệ thống tự động mở đúng Tuần và Ngày hôm nay. Bạn có thể chọn lại ngày trong tuần (từ Thứ Hai đến Thứ Bảy).</li>
+                <li><strong>Nhập lỗi 1 chạm:</strong> Chọn tên thành viên trong tổ, tích chọn lỗi vi phạm (hoặc nhập nhanh bằng cách gõ mã lỗi), nhập số lượt phát biểu. <em>Lưu ý: Vắng có phép được tính 0đ theo đúng quy chế.</em></li>
+                <li><strong>Kiểm tra &amp; Gửi:</strong> Xem lại bảng tổng hợp trong tuần của tổ, sau đó bấm <strong>Gửi ghi nhận lên Trung tâm Kiểm duyệt</strong> để GVCN duyệt.</li>
+              </ol>
+            </div>
+          )}
 
-            {selectedOfficerRole === 'to_truong' && (
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <Users className="w-5 h-5 text-teal-600" /> Hướng dẫn 4 Tổ trưởng (Thi đua & Ghi nhận)
-                </h3>
-                <div className="space-y-3 text-sm text-slate-700 leading-relaxed">
-                  <p>Tổ trưởng có trách nhiệm ghi nhận các vi phạm hoặc đóng góp của học sinh trong tổ mình:</p>
-                  <ul className="list-disc pl-5 space-y-1.5">
-                    <li><strong>Nhập lỗi nhanh:</strong> Gõ nội dung vi phạm, hệ thống hỗ trợ nhập nhiều lỗi ngăn cách bằng dấu phẩy hoặc chấm phẩy. Lưu ý: <em>Vắng có phép = 0đ</em>.</li>
-                    <li><strong>Nộp phiếu tổng hợp tuần:</strong> Kiểm tra lại toàn bộ bản ghi của tổ trong tuần, bấm gửi <strong>Phiếu tổng hợp tuần</strong> lên GVCN.</li>
-                    <li><strong>Sửa đổi khi có yêu cầu:</strong> Nếu GVCN yêu cầu bổ sung, mở lại phiếu, chỉnh sửa theo góp ý và gửi lại ngay lập tức.</li>
-                  </ul>
-                </div>
-                {availableTabs.some(t => t.id === 'flexible_entry') && (
-                  <button type="button" onClick={() => onNavigate('flexible_entry')} className="mt-2 bg-teal-700 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-teal-800">
-                    Vào Ghi nhận Thi đua Tổ →
-                  </button>
-                )}
-              </div>
-            )}
+          {selectedOfficerRole === 'lop_truong' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-sm text-slate-700 leading-relaxed shadow-xs">
+              <h4 className="font-extrabold text-[#102744] text-lg flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-teal-600" /> Sổ tay Lớp trưởng — Quán xuyến nề nếp &amp; Điểm danh lớp
+              </h4>
+              <ol className="list-decimal pl-5 space-y-2.5">
+                <li>Theo dõi tổng quan sĩ số toàn lớp, kiểm tra nhanh danh sách vắng mặt đầu giờ sáng và chiều.</li>
+                <li>Hỗ trợ đôn đốc 4 tổ trưởng hoàn thành ghi nhận thi đua hằng ngày trước thời hạn GVCN yêu cầu.</li>
+                <li>Phối hợp cùng GVCN rà soát các phiếu đề xuất chờ duyệt trong Trung tâm kiểm duyệt.</li>
+              </ol>
+            </div>
+          )}
 
-            {selectedOfficerRole === 'pho_lao_dong' && (
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <Calendar className="w-5 h-5 text-teal-600" /> Hướng dẫn Phó lao động (Lịch trực nhật & In PDF)
-                </h3>
-                <ol className="list-decimal pl-5 space-y-2 text-sm text-slate-700 leading-relaxed">
-                  <li><strong>Lập lịch trực nhật:</strong> Chọn tuần, ngày và buổi học, phân công học sinh quét dọn, đổ rác đúng vị trí được giao.</li>
-                  <li>
-                    <strong>In / Lưu PDF lịch trực nhật:</strong> Tại màn hình Lịch trực nhật, bấm nút nổi bật <span className="bg-slate-100 px-2 py-0.5 rounded font-bold border">In / Lưu PDF</span>. Trong cửa sổ in của trình duyệt, chọn khổ giấy <strong>A4 Ngang (Landscape)</strong> và <strong>Tắt Đầu trang & chân trang</strong> để lưu file PDF hoặc in thẳng ra giấy với chữ ký tên thật của Phó lao động.
-                  </li>
-                  <li><strong>Ghi nhận sự việc vệ sinh:</strong> Báo cáo các vấn đề phát sinh về cơ sở vật chất hoặc vệ sinh lớp học để GVCN nắm bắt kịp thời.</li>
-                </ol>
-                {availableTabs.some(t => t.id === 'labor_schedule') && (
-                  <button type="button" onClick={() => onNavigate('labor_schedule')} className="mt-2 bg-[#102744] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#0b3c5d]">
-                    Mở Lịch trực nhật →
-                  </button>
-                )}
-              </div>
-            )}
+          {selectedOfficerRole === 'pho_lao_dong' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-sm text-slate-700 leading-relaxed shadow-xs">
+              <h4 className="font-extrabold text-[#102744] text-lg flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-teal-600" /> Sổ tay Phó lao động — Xếp lịch trực nhật &amp; In PDF A4 Ngang
+              </h4>
+              <ol className="list-decimal pl-5 space-y-2.5">
+                <li>Truy cập phân hệ <strong>Không gian Phó lao động</strong> → chọn tab <strong>Lịch trực nhật</strong>.</li>
+                <li>Phân công nhóm học sinh trực nhật theo ngày trong tuần và buổi (Sáng / Chiều).</li>
+                <li>Kiểm tra vệ sinh lớp học, ghi nhận đánh giá và bấm nút <strong>In / Xuất PDF</strong> (chọn khổ giấy <strong>A4 Ngang</strong> và tắt headers/footers trên trình duyệt để có bản in lịch trực nhật đẹp mắt kèm sẵn ô ký tên).</li>
+              </ol>
+            </div>
+          )}
 
-            {selectedOfficerRole === 'thu_quy' && (
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <DollarSign className="w-5 h-5 text-teal-600" /> Hướng dẫn Thủ quỹ lớp (Quản lý Sổ quỹ)
-                </h3>
-                <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-700 leading-relaxed">
-                  <li><strong>Lập phiếu Thu / Chi:</strong> Ghi rõ nội dung thu (quỹ lớp, quỹ liên hoan...) hoặc chi (mua phấn, dụng cụ vệ sinh...) kèm số tiền cụ thể.</li>
-                  <li><strong>Quy tắc duyệt:</strong> Số dư quỹ lớp chỉ chính thức thay đổi sau khi GVCN kiểm tra và bấm phê duyệt phiếu thu/chi. Thủ quỹ tuyệt đối không tự ý thu chi ngoài quy chế.</li>
-                </ul>
-                {availableTabs.some(t => t.id === 'fund') && (
-                  <button type="button" onClick={() => onNavigate('fund')} className="mt-2 bg-teal-700 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-teal-800">
-                    Mở Sổ quỹ lớp →
-                  </button>
-                )}
-              </div>
-            )}
+          {selectedOfficerRole === 'thu_quy' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-sm text-slate-700 leading-relaxed shadow-xs">
+              <h4 className="font-extrabold text-[#102744] text-lg flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-teal-600" /> Sổ tay Thủ quỹ lớp — Quản lý Sổ quỹ minh bạch
+              </h4>
+              <ol className="list-decimal pl-5 space-y-2.5">
+                <li>Vào tab <strong>Sổ quỹ lớp</strong>, lập phiếu thu quỹ hoặc phiếu chi quỹ khi có phát sinh chi tiêu.</li>
+                <li>Đính kèm hình ảnh hóa đơn minh chứng (nếu có) và gửi phiếu lên GVCN phê duyệt để số dư tự động cập nhật thời gian thực.</li>
+              </ol>
+            </div>
+          )}
 
-            {selectedOfficerRole === 'bi_thu' && (
-              <div className="space-y-4">
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <Award className="w-5 h-5 text-teal-600" /> Hướng dẫn Bí thư Chi đoàn (Kế hoạch & Hoạt động)
-                </h3>
-                <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-700 leading-relaxed">
-                  <li><strong>Đăng ký kế hoạch:</strong> Lên lịch các hoạt động phong trào, Đoàn thanh niên, sinh hoạt chủ điểm theo tuần/tháng.</li>
-                  <li><strong>Đóng góp Kỉ niệm lớp:</strong> Chụp lại hình ảnh các phong trào Đoàn và gửi lên mục Góc Kỉ niệm lớp để lưu giữ dấu ấn thanh niên học tập.</li>
-                </ul>
-                {availableTabs.some(t => t.id === 'plans') && (
-                  <button type="button" onClick={() => onNavigate('plans')} className="mt-2 bg-[#102744] text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-[#0b3c5d]">
-                    Mở Kế hoạch & Chi đoàn →
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          {selectedOfficerRole === 'bi_thu' && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-sm text-slate-700 leading-relaxed shadow-xs">
+              <h4 className="font-extrabold text-[#102744] text-lg flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-teal-600" /> Sổ tay Bí thư Chi đoàn &amp; Góc Kỉ niệm lớp
+              </h4>
+              <ol className="list-decimal pl-5 space-y-2.5">
+                <li>Lập kế hoạch hoạt động Chi đoàn, đăng ký các phong trào thi đua và gửi duyệt.</li>
+                <li>Truy cập <strong>Góc Kỉ niệm lớp</strong> để đóng góp hình ảnh sinh hoạt tập thể, lưu giữ kỷ niệm tuổi học trò.</li>
+              </ol>
+            </div>
+          )}
         </div>
       )}
 
-      {/* AREA 3: VIDEOS & FAQ */}
-      {activeMainTab === 'videos' && (
-        <div className="space-y-8">
-          {/* Video Section */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-                  <Video className="w-5 h-5 text-teal-600" /> Video Hướng dẫn Nhanh (1–2 phút)
-                </h3>
-                <p className="text-sm text-slate-600">Xem trực quan các thao tác trọng tâm. GVCN có thể dán link YouTube/Google Drive mới bất cứ lúc nào.</p>
+      {/* FAQ SECTION */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="font-extrabold text-slate-900 text-base flex items-center gap-2">
+            <HelpCircle className="w-5 h-5 text-teal-600" /> Hỏi đáp nhanh (FAQ) &amp; Xử lý sự cố thường gặp
+          </h3>
+          <span className="text-xs font-bold bg-slate-100 px-2.5 py-1 rounded-lg text-slate-600">{filteredFaq.length} câu hỏi</span>
+        </div>
+        <div className="grid md:grid-cols-2 gap-4">
+          {filteredFaq.map((item, idx) => (
+            <div key={idx} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-teal-100 text-teal-900">{item.category}</span>
               </div>
+              <h4 className="font-bold text-slate-900 text-sm">{item.q}</h4>
+              <p className="text-xs text-slate-600 leading-relaxed">{item.a}</p>
             </div>
-
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {DEFAULT_VIDEOS.map(vid => {
-                const linkVal = customVideoLinks[vid.id] || vid.defaultUrl;
-                const embedUrl = convertToEmbedUrl(linkVal);
-                const isEditing = editingVideoId === vid.id;
-
-                return (
-                  <div key={vid.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs flex flex-col justify-between">
-                    <div>
-                      <div className="aspect-video bg-slate-900 relative">
-                        {embedUrl ? (
-                          <iframe
-                            src={embedUrl}
-                            title={vid.title}
-                            className="w-full h-full border-0"
-                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                            allowFullScreen
-                          />
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center text-xs">
-                            <Video className="w-8 h-8 mb-2 opacity-50" />
-                            Video đang được GVCN cập nhật — xem hướng dẫn chi tiết bên trên.
-                          </div>
-                        )}
-                      </div>
-                      <div className="p-4 space-y-1">
-                        <h4 className="font-extrabold text-[#102744] text-sm">{vid.title}</h4>
-                        <p className="text-xs text-slate-600 line-clamp-2">{vid.desc}</p>
-                      </div>
-                    </div>
-
-                    <div className="p-4 pt-0 border-t border-slate-100 mt-2">
-                      {isEditing ? (
-                        <div className="space-y-2 mt-2">
-                          <input
-                            type="text"
-                            placeholder="Dán link YouTube / Drive..."
-                            value={videoUrlInput}
-                            onChange={(e) => setVideoUrlInput(e.target.value)}
-                            className="w-full p-2 text-xs border rounded-lg focus:ring-2 focus:ring-teal-600"
-                          />
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleSaveVideoUrl(vid.id)}
-                              className="flex-1 bg-teal-700 text-white py-1.5 rounded-lg text-xs font-bold"
-                            >
-                              Lưu link
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingVideoId(null)}
-                              className="px-3 bg-slate-200 text-slate-700 py-1.5 rounded-lg text-xs font-bold"
-                            >
-                              Hủy
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingVideoId(vid.id);
-                            setVideoUrlInput(customVideoLinks[vid.id] || '');
-                          }}
-                          className="w-full mt-2 bg-slate-100 hover:bg-slate-200 text-[#102744] py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" /> Chỉnh sửa link video (GVCN)
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* FAQ Section */}
-          <div className="space-y-4 pt-4">
-            <h3 className="text-lg font-extrabold text-[#102744] flex items-center gap-2">
-              <HelpCircle className="w-5 h-5 text-teal-600" /> Hỏi đáp nhanh (FAQ) & Xử lý sự cố thường gặp
-            </h3>
-            <div className="grid md:grid-cols-2 gap-4">
-              {filteredFaq.map((item, idx) => (
-                <div key={idx} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <h4 className="font-extrabold text-[#102744] text-sm leading-snug">{item.q}</h4>
-                    <span className="bg-teal-50 text-teal-700 border border-teal-200 px-2 py-0.5 rounded text-[10px] font-bold shrink-0">
-                      {item.category}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">{item.a}</p>
-                </div>
-              ))}
-              {filteredFaq.length === 0 && (
-                <div className="col-span-2 text-center py-10 text-slate-500 text-sm">
-                  Không tìm thấy câu hỏi phù hợp với từ khóa bạn vừa nhập.
-                </div>
-              )}
-            </div>
-          </div>
+          ))}
         </div>
-      )}
-
-      {/* Footer Support Block */}
-      <footer className="bg-gradient-to-r from-slate-900 to-[#102744] text-white rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 mt-8 shadow-md">
-        <div className="space-y-1 text-center md:text-left">
-          <h4 className="font-extrabold text-base text-teal-300">Cần hỗ trợ thêm hoặc gặp sự cố khẩn cấp?</h4>
-          <p className="text-xs text-slate-300">
-            Liên hệ trực tiếp Giáo viên chủ nhiệm ({teacherName}) hoặc nhóm Zalo học tập của lớp để được giải đáp nhanh nhất.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="bg-teal-600/30 border border-teal-400/40 text-teal-200 px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-teal-400" /> Hệ thống bảo mật 2 lớp
-          </span>
-        </div>
-      </footer>
+      </div>
     </div>
   );
 }

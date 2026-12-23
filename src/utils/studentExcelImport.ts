@@ -1894,3 +1894,51 @@ export function buildRosterOrderReconciliation(
   };
 }
 
+
+export function parseStudentEnrollmentFromNote(rawNote?: string): {
+  cleanNote: string;
+  enrollmentStatus: 'active' | 'left';
+  leftDate: string;
+} {
+  const note = rawNote || '';
+  const match = note.match(/\[NGHI_TU(?::(\d{4}-\d{2}-\d{2}))?\]/);
+  if (!match) {
+    return {
+      cleanNote: note.trim(),
+      enrollmentStatus: 'active',
+      leftDate: '',
+    };
+  }
+  const leftDate = match[1] || '';
+  const cleanNote = note.replace(/\[NGHI_TU(?::\d{4}-\d{2}-\d{2})?\]/g, '').trim();
+  return {
+    cleanNote,
+    enrollmentStatus: 'left',
+    leftDate,
+  };
+}
+
+export function encodeStudentEnrollmentIntoNote(
+  cleanNote?: string,
+  enrollmentStatus?: 'active' | 'left',
+  leftDate?: string
+): string {
+  const base = (cleanNote || '').replace(/\[NGHI_TU(?::\d{4}-\d{2}-\d{2})?\]/g, '').trim();
+  if (enrollmentStatus === 'left') {
+    const tag = leftDate ? `[NGHI_TU:${leftDate}]` : '[NGHI_TU]';
+    return base ? `${base} ${tag}` : tag;
+  }
+  return base;
+}
+
+export function mapStudentDoc(d: { id: string; data: () => any }): StudentRecord {
+  const raw = d.data();
+  const parsed = parseStudentEnrollmentFromNote(raw.note);
+  return {
+    ...raw,
+    id: d.id,
+    note: parsed.cleanNote,
+    enrollmentStatus: parsed.enrollmentStatus,
+    leftDate: parsed.leftDate,
+  } as StudentRecord;
+}

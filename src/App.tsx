@@ -251,6 +251,8 @@ import {
   readStudentWorkbook,
   reconcileStudentImportRows,
   studentRolesToLegacyFields,
+  mapStudentDoc,
+  encodeStudentEnrollmentIntoNote,
   type LegacyResolutionAction,
   type ParsedStudentRow,
   type RosterOrderReconciliationAnalysis,
@@ -1581,10 +1583,7 @@ export default function App() {
         onSnapshot(
           studentsRef,
           (snapshot) => {
-            const list = snapshot.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<StudentRecord, 'id'>),
-            }));
+            const list = snapshot.docs.map(mapStudentDoc);
             list.sort(compareStudentsByRosterOrder);
             setStudents(list);
           },
@@ -1596,10 +1595,7 @@ export default function App() {
         onSnapshot(
           query(studentsRef, where('team', '==', assignedTeam)),
           (snapshot) => {
-            const list = snapshot.docs.map((d) => ({
-              id: d.id,
-              ...(d.data() as Omit<StudentRecord, 'id'>),
-            }));
+            const list = snapshot.docs.map(mapStudentDoc);
             list.sort(compareStudentsByRosterOrder);
             setStudents(list);
           },
@@ -2415,10 +2411,10 @@ export default function App() {
       studentsColRef,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const list = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) }));
+        const list = snapshot.docs.map(mapStudentDoc);
         list.sort(compareStudentsByRosterOrder);
         setStudents(list);
-        recordCanonicalRead('students', snapshot.docs.map(d => ({...(d.data() as Omit<StudentRecord, 'id'>), id: d.id})), snapshot.metadata);
+        recordCanonicalRead('students', snapshot.docs.map(mapStudentDoc), snapshot.metadata);
       },
       (err) => { recordCanonicalRead('students', undefined); handleFirestoreError(err, OperationType.LIST, `${wsPath}/students`); }
     );
@@ -3265,6 +3261,12 @@ export default function App() {
     const nextRoles = [studentForm.role, studentForm.secondRole || ''].filter(isValidOfficerRoleId);
     const roleFields = studentRolesToLegacyFields(nextRoles);
 
+    const encodedNote = encodeStudentEnrollmentIntoNote(
+      studentForm.note,
+      studentForm.enrollmentStatus,
+      studentForm.leftDate
+    );
+
     try {
       const stRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'students', cleanCode);
       const piiRef = doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'student_pii', cleanCode);
@@ -3284,9 +3286,7 @@ export default function App() {
           role: roleFields.role,
           secondRole: roleFields.secondRole,
           roles: roleFields.roles,
-          note: studentForm.note || '',
-          enrollmentStatus: studentForm.enrollmentStatus || 'active',
-          leftDate: studentForm.enrollmentStatus === 'left' ? (studentForm.leftDate || '') : '',
+          note: encodedNote,
           meritPoints: editingStudent?.meritPoints ?? 100,
           updatedAt: serverTimestamp(),
         });
@@ -3332,9 +3332,7 @@ export default function App() {
           role: roleFields.role,
           secondRole: roleFields.secondRole,
           roles: roleFields.roles,
-          note: studentForm.note || '',
-          enrollmentStatus: studentForm.enrollmentStatus || 'active',
-          leftDate: studentForm.enrollmentStatus === 'left' ? (studentForm.leftDate || '') : '',
+          note: encodedNote,
           meritPoints: 100,
           attendancePresent: 0,
           attendanceAbsent: 0,
@@ -5954,7 +5952,7 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
         getDocsFromServer(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'flexible_emulation_team_history')),
       ]);
       if (!isVerifiedPreviewSnapshot(liveStudents.metadata) || !isVerifiedPreviewSnapshot(liveTeams.metadata)) throw new Error('Chưa xác minh được danh sách tổ trên máy chủ.');
-      const serverStudents = liveStudents.docs.map(d => ({...d.data(), id: d.id} as StudentRecord));
+      const serverStudents = liveStudents.docs.map(mapStudentDoc);
       const serverTeams = liveTeams.docs.map(d => ({...d.data(), id: d.id} as FlexibleTeamHistoryRecord));
       const completionKey = buildFlexibleWeekCompletionKey({scope, week: wk, config: selectedRule, students: serverStudents, records: serverRecords, teamHistory: serverTeams});
       if (!hasFlexibleWeekCompletion(completion, completionKey)) throw new Error('Cần GVCN xác nhận đủ 4 tổ với dữ liệu hiện tại trước khi chốt.');
@@ -7724,10 +7722,7 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
       ]);
     }
 
-    const freshStudents = studentSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<StudentRecord, 'id'>),
-    }));
+    const freshStudents = studentSnap.docs.map(mapStudentDoc);
     freshStudents.sort(compareStudentsByRosterOrder);
 
     const freshScoresMap: Record<string, SubjectScoreRecord> = {};
