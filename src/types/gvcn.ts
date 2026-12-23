@@ -222,6 +222,8 @@ export interface StudentRecord {
   meritPoints: number;
   attendancePresent?: number;
   attendanceAbsent?: number;
+  enrollmentStatus?: 'active' | 'left';
+  leftDate?: string;
 }
 
 export interface StudentPiiRecord {

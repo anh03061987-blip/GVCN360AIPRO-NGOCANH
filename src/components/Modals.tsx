@@ -49,6 +49,8 @@ interface StudentModalProps {
     parentName: string;
     parentPhone: string;
     note: string;
+    enrollmentStatus?: 'active' | 'left';
+    leftDate?: string;
   };
   setStudentForm: React.Dispatch<
     React.SetStateAction<{
@@ -63,6 +65,8 @@ interface StudentModalProps {
       parentName: string;
       parentPhone: string;
       note: string;
+      enrollmentStatus?: 'active' | 'left';
+      leftDate?: string;
     }>
   >;
   onSubmit: (e: React.FormEvent) => void;
@@ -270,6 +274,38 @@ export function StudentModal({
               onChange={(e) => setStudentForm({ ...studentForm, note: e.target.value })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Trạng thái học tập</label>
+              <select
+                value={studentForm.enrollmentStatus || 'active'}
+                onChange={(e) => {
+                  const val = e.target.value as 'active' | 'left';
+                  setStudentForm({
+                    ...studentForm,
+                    enrollmentStatus: val,
+                    leftDate: val === 'active' ? '' : studentForm.leftDate || new Date().toISOString().split('T')[0],
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value="active">Đang học</option>
+                <option value="left">Đã nghỉ / Chuyển đi</option>
+              </select>
+            </div>
+            {studentForm.enrollmentStatus === 'left' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Nghỉ / Chuyển đi từ ngày</label>
+                <input
+                  type="date"
+                  value={studentForm.leftDate || ''}
+                  onChange={(e) => setStudentForm({ ...studentForm, leftDate: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono text-xs"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">

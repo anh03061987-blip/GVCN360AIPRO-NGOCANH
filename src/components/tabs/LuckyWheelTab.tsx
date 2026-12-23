@@ -92,6 +92,7 @@ export function LuckyWheelTab({
   const activeHomeroomStudents = useMemo(() => {
     const withdrawnPattern = /\b(nghi hoc|thoi hoc|chuyen truong|chuyen di|rut ho so|bao luu)\b/i;
     return students.filter((st) => {
+      if (st.enrollmentStatus === 'left') return false;
       const noteNorm = String(st.note || '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')

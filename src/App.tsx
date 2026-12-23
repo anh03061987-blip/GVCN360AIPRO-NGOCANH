@@ -485,7 +485,7 @@ export default function App() {
   }, [user, sessionKind]);
 
   const [activeRoleId, setActiveRoleId] = useState('gvcn');
-  const [moderationSubTab, setModerationSubTab] = useState<'tickets' | 'flexible' | 'cross_source' | 'information'>('tickets');
+  const [moderationSubTab, setModerationSubTab] = useState<'tickets' | 'flexible' | 'cross_source' | 'information'>('flexible');
 
 
 
@@ -773,6 +773,8 @@ export default function App() {
     parentName: string;
     parentPhone: string;
     note: string;
+    enrollmentStatus?: 'active' | 'left';
+    leftDate?: string;
   }>({
     code: '',
     moetCode: '',
@@ -785,6 +787,8 @@ export default function App() {
     parentName: '',
     parentPhone: '',
     note: '',
+    enrollmentStatus: 'active',
+    leftDate: '',
   });
   const [showBulkStudentModal, setShowBulkStudentModal] = useState(false);
   const [showRosterOrderModal, setShowRosterOrderModal] = useState(false);
@@ -861,6 +865,13 @@ export default function App() {
     const safeYear = normalizeSlug(classConfig.schoolYear, 'year');
     return `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
   }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
+
+  useEffect(() => {
+    if (classWorkspaceId) {
+      const curWk = getCurrentSchoolWeek(classWorkspaceId, classConfig.schoolYear);
+      setSelectedEmulationWeek(`Tuần ${curWk}`);
+    }
+  }, [classWorkspaceId, classConfig.schoolYear]);
 
   // Existing persisted workspace identity includes school, class and school year (see classWorkspaceId above).
   const canonicalScopeKey = JSON.stringify([user?.uid || '', classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
@@ -3274,6 +3285,8 @@ export default function App() {
           secondRole: roleFields.secondRole,
           roles: roleFields.roles,
           note: studentForm.note || '',
+          enrollmentStatus: studentForm.enrollmentStatus || 'active',
+          leftDate: studentForm.enrollmentStatus === 'left' ? (studentForm.leftDate || '') : '',
           meritPoints: editingStudent?.meritPoints ?? 100,
           updatedAt: serverTimestamp(),
         });
@@ -3320,6 +3333,8 @@ export default function App() {
           secondRole: roleFields.secondRole,
           roles: roleFields.roles,
           note: studentForm.note || '',
+          enrollmentStatus: studentForm.enrollmentStatus || 'active',
+          leftDate: studentForm.enrollmentStatus === 'left' ? (studentForm.leftDate || '') : '',
           meritPoints: 100,
           attendancePresent: 0,
           attendanceAbsent: 0,
@@ -6472,13 +6487,12 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
   };
 
   const filteredModerationTickets = useMemo(() => {
-    return tickets.filter((t) => {
-      if (t.type === 'kiem_tra_ve_sinh' && t.hygieneData?.kind === HYGIENE_INFORMATION_KIND) return false;
+    return moderationTicketsFiltered.filter((t) => {
       const matchType = modFilterType === 'all' || t.type === modFilterType;
       const matchStatus = modFilterStatus === 'all' || t.status === modFilterStatus;
       return matchType && matchStatus;
     });
-  }, [tickets, modFilterType, modFilterStatus]);
+  }, [moderationTicketsFiltered, modFilterType, modFilterStatus]);
 
   const eligibleFilteredTickets = useMemo(
     () => filteredModerationTickets.filter((t) => evaluateTicketBatchEligibility(t).eligible),
@@ -9848,6 +9862,8 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
                   parentName: '',
                   parentPhone: '',
                   note: '',
+                  enrollmentStatus: 'active',
+                  leftDate: '',
                 });
                 setShowStudentModal(true);
               }}
@@ -9867,6 +9883,8 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
                   parentName: pii?.parentName || '',
                   parentPhone: pii?.parentPhone || '',
                   note: st.note || '',
+                  enrollmentStatus: st.enrollmentStatus || 'active',
+                  leftDate: st.leftDate || '',
                 });
                 setShowStudentModal(true);
               }}

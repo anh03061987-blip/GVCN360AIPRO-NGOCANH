@@ -2,6 +2,7 @@ import { TeamWeeklyPacketPanel } from './TeamWeeklyPacketPanel';
 import { TermConductRatingPanel } from './TermConductRatingPanel';
 import { groupPendingTeamWeeks } from '../../utils/leanWorkflow';
 import { isSuspectedDuplicate } from '../../utils/flexibleDuplicate';
+import { getSchoolWeekDateRange } from '../../utils/schoolWeekCalendar';
 import React, { useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -1343,6 +1344,19 @@ export function FlexibleTeamEntryTab({
   const [classifiedWeek, setClassifiedWeek] = useState<number | null>(null);
 
   const [eventDate, setEventDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const weekRange = useMemo(
+    () => getSchoolWeekDateRange(weekNumber, workspaceId, classConfig.schoolYear),
+    [weekNumber, workspaceId, classConfig.schoolYear]
+  );
+
+  React.useEffect(() => {
+    const today = new Date().toISOString().split('T')[0];
+    if (today >= weekRange.startDate && today <= weekRange.endDate) {
+      setEventDate(today);
+    } else {
+      setEventDate(weekRange.startDate);
+    }
+  }, [weekNumber, weekRange.startDate, weekRange.endDate]);
   const [subjectOrPeriod, setSubjectOrPeriod] = useState<string>('');
   const [rawViolationText, setRawViolationText] = useState<string>('');
   const [previewRows, setPreviewRows] = useState<ParsedViolationPreviewItem[]>([]);
@@ -1375,9 +1389,15 @@ export function FlexibleTeamEntryTab({
   const teamStudents = useMemo(
     () =>
       students
-        .filter((s) => Number(s.team) === effectiveTeam)
+        .filter((s) => {
+          if (Number(s.team) !== effectiveTeam) return false;
+          if (s.enrollmentStatus === 'left' && s.leftDate && eventDate >= s.leftDate) {
+            return false;
+          }
+          return true;
+        })
         .sort((a, b) => (a.rosterOrder ?? 999) - (b.rosterOrder ?? 999) || a.fullName.localeCompare(b.fullName, 'vi')),
-    [students, effectiveTeam]
+    [students, effectiveTeam, eventDate]
   );
 
   React.useEffect(() => {
@@ -2065,9 +2085,14 @@ export function FlexibleTeamEntryTab({
                 onChange={(e) => setWeekNumber(parseWeekNumber(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
               >
-                {ALL_WEEKS.map((w) => (
-                  <option key={w} value={w}>Tuần {w}</option>
-                ))}
+                {ALL_WEEKS.map((w) => {
+                  const rng = getSchoolWeekDateRange(w, workspaceId, classConfig.schoolYear);
+                  return (
+                    <option key={w} value={w}>
+                      Tuần {w} ({rng.label})
+                    </option>
+                  );
+                })}
               </select>
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
@@ -2075,9 +2100,27 @@ export function FlexibleTeamEntryTab({
               <input
                 type="date"
                 value={eventDate}
+                min={weekRange.startDate}
+                max={weekRange.endDate}
                 onChange={(e) => setEventDate(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
               />
+              <div className="flex flex-wrap items-center gap-1 pt-1">
+                {weekRange.days.map((d) => (
+                  <button
+                    key={d.dateStr}
+                    type="button"
+                    onClick={() => setEventDate(d.dateStr)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                      eventDate === d.dateStr
+                        ? 'bg-[#0C9BA6] text-white border-[#0C9BA6]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {d.shortLabel}
+                  </button>
+                ))}
+              </div>
             </label>
             <label className="space-y-1 text-xs font-semibold text-slate-700">
               <span>Môn / Tiết / Buổi (tùy chọn)</span>
@@ -2296,11 +2339,14 @@ export function FlexibleTeamEntryTab({
               onChange={(e) => setWeekNumber(parseWeekNumber(e.target.value))}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-semibold"
             >
-              {ALL_WEEKS.map((w) => (
-                <option key={w} value={w}>
-                  Tuần {w}
-                </option>
-              ))}
+              {ALL_WEEKS.map((w) => {
+                const rng = getSchoolWeekDateRange(w, workspaceId, classConfig.schoolYear);
+                return (
+                  <option key={w} value={w}>
+                    Tuần {w} ({rng.label})
+                  </option>
+                );
+              })}
             </select>
           </label>
 
@@ -2309,9 +2355,27 @@ export function FlexibleTeamEntryTab({
             <input
               type="date"
               value={eventDate}
+              min={weekRange.startDate}
+              max={weekRange.endDate}
               onChange={(e) => setEventDate(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
             />
+            <div className="flex flex-wrap items-center gap-1 pt-1">
+              {weekRange.days.map((d) => (
+                <button
+                  key={d.dateStr}
+                  type="button"
+                  onClick={() => setEventDate(d.dateStr)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    eventDate === d.dateStr
+                      ? 'bg-[#0C9BA6] text-white border-[#0C9BA6]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {d.shortLabel}
+                </button>
+              ))}
+            </div>
           </label>
         </div>
 
@@ -2711,12 +2775,8 @@ export interface FlexibleModerationPanelProps {
 }
 
 type ModerationQueueKey =
-  | 'common_violation'
-  | 'special_violation'
-  | 'excused_absence'
-  | 'speaking'
-  | 'other_bonus'
-  | 'needs_confirmation'
+  | 'all_pending'
+  | 'needs_review'
   | 'all_approved';
 
 export function FlexibleModerationPanel({
@@ -2733,7 +2793,9 @@ export function FlexibleModerationPanel({
   onToast,
   isWeekLocked,
 }: FlexibleModerationPanelProps) {
-  const [queue, setQueue] = useState<ModerationQueueKey>('common_violation');
+  const [queue, setQueue] = useState<ModerationQueueKey>('all_pending');
+  const [moderationSubView, setModerationSubView] = useState<'queue' | 'batch_group'>('queue');
+  const [activeSpecialPickerId, setActiveSpecialPickerId] = useState<string | null>(null);
   const [bonusPointInputs, setBonusPointInputs] = useState<Record<string, string>>({});
   const [specialVerifiedMap, setSpecialVerifiedMap] = useState<Record<string, boolean>>({});
   const [reasonInputs, setReasonInputs] = useState<Record<string, string>>({});
@@ -2805,17 +2867,74 @@ export function FlexibleModerationPanel({
     });
   }, [pendingBuckets, isWkLockedFn, specialVerifiedMap, bonusPointInputs, suspectedIds]);
 
+  const allPendingList = useMemo(() => {
+    const list = [
+      ...pendingBuckets.needs_confirmation,
+      ...pendingBuckets.special_violation,
+      ...pendingBuckets.common_violation,
+      ...pendingBuckets.excused_absence,
+      ...pendingBuckets.speaking,
+      ...pendingBuckets.other_bonus,
+    ];
+    const uniqueMap = new Map<string, FlexibleEmulationRecord>();
+    list.forEach((r) => uniqueMap.set(r.id, r));
+    const uniqueList = Array.from(uniqueMap.values());
+    return uniqueList.sort((a, b) => {
+      const score = (r: FlexibleEmulationRecord) => {
+        if (r.status === 'needs_confirmation' || r.status === 'needs_revision') return 0;
+        if (r.eventType === 'special_violation') return 1;
+        return 2;
+      };
+      return score(a) - score(b);
+    });
+  }, [pendingBuckets]);
+
+  const safeAutoApproveEligibleList = useMemo(() => {
+    const candidates = [
+      ...pendingBuckets.common_violation,
+      ...pendingBuckets.excused_absence,
+      ...pendingBuckets.speaking,
+      ...pendingBuckets.other_bonus,
+    ];
+    return candidates.filter((r) => {
+      const check = checkDuplicateAwareEligibility(r, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
+      return check.eligible && r.eventType !== 'special_violation' && r.status !== 'needs_confirmation' && r.status !== 'needs_revision';
+    });
+  }, [pendingBuckets, isWkLockedFn, specialVerifiedMap, bonusPointInputs, suspectedIds]);
+
+  const handleSafeAutoApproveAll = () => {
+    const ids = safeAutoApproveEligibleList.map((r) => r.id);
+    if (ids.length === 0) {
+      onToast('Không có bản ghi thông thường nào đủ điều kiện duyệt nhanh.', 'error');
+      return;
+    }
+    setSelectedRecordIds(ids);
+    setShowBulkConfirmModal(true);
+  };
+
+  const needsReviewList = useMemo(() => {
+    const list = [...pendingBuckets.needs_confirmation, ...pendingBuckets.special_violation];
+    const uniqueMap = new Map<string, FlexibleEmulationRecord>();
+    list.forEach((r) => uniqueMap.set(r.id, r));
+    return Array.from(uniqueMap.values());
+  }, [pendingBuckets]);
+
   const queueTabs: { key: ModerationQueueKey; label: string; count: number; color: string }[] = [
-    { key: 'common_violation', label: 'Vi phạm thường', count: pendingBuckets.common_violation.length, color: 'amber' },
-    { key: 'special_violation', label: 'Vi phạm đặc biệt', count: pendingBuckets.special_violation.length, color: 'rose' },
-    { key: 'excused_absence', label: 'Vắng có phép (0đ)', count: pendingBuckets.excused_absence.length, color: 'sky' },
-    { key: 'speaking', label: 'Phát biểu', count: pendingBuckets.speaking.length, color: 'emerald' },
-    { key: 'other_bonus', label: 'Điểm cộng khác', count: pendingBuckets.other_bonus.length, color: 'teal' },
-    { key: 'needs_confirmation', label: 'Cần xác nhận', count: pendingBuckets.needs_confirmation.length, color: 'orange' },
+    { key: 'all_pending', label: 'Chờ duyệt', count: allPendingList.length, color: 'teal' },
+    { key: 'needs_review', label: 'Cần xem kỹ', count: needsReviewList.length, color: 'orange' },
     { key: 'all_approved', label: 'Đã duyệt gần đây', count: pendingBuckets.all_approved.length, color: 'slate' },
   ];
 
-  const activeList = pendingBuckets[queue];
+  const activeList = queue === 'all_pending' ? allPendingList : queue === 'needs_review' ? needsReviewList : pendingBuckets.all_approved;
+
+  const getRecordTypeBadge = (r: FlexibleEmulationRecord) => {
+    if (r.eventType === 'special_violation') return <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[11px] font-bold">Vi phạm đặc biệt</span>;
+    if (r.eventType === 'excused_absence') return <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 text-[11px] font-bold">Vắng CP (0đ)</span>;
+    if (r.eventType === 'speaking') return <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">Phát biểu</span>;
+    if (r.eventType === 'other_bonus') return <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800 text-[11px] font-bold">Điểm cộng</span>;
+    if (r.status === 'needs_confirmation' || r.status === 'needs_revision') return <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-800 text-[11px] font-bold">Cần xác nhận</span>;
+    return <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">Vi phạm thường</span>;
+  };
   const teamWeekGroups = useMemo(() => groupPendingTeamWeeks(records), [records]);
 
   const eligibleActiveList = useMemo(() => {
@@ -3044,24 +3163,66 @@ export function FlexibleModerationPanel({
 
   return (
     <div className="space-y-5">
-      {isTeacher && <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-        <h3 className="font-bold text-[#102744]">Duyệt gộp theo tổ và tuần</h3>
-        <p className="text-xs text-slate-600">GVCN xem trực tiếp tất cả bản ghi đã gửi. Nhóm này là cách hiển thị gọn, chưa phải phiếu chốt tuần; kiểm tra chống trùng và quyền duyệt từng bản ghi vẫn được giữ nguyên.</p>
-        {teamWeekGroups.length===0?<p className="text-sm">Không có bản ghi chờ xử lý.</p>:teamWeekGroups.map(group=>{
-          const eligible=group.records.filter(r=>checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible);
-          return <details key={group.key} className="border rounded-xl p-3">
-            <summary className="cursor-pointer font-bold text-sm">Tuần {group.weekNumber} – Tổ {group.teamId}: {group.records.length} bản ghi · {eligible.length} đủ điều kiện</summary>
-            <div className="mt-3 space-y-1 max-h-80 overflow-y-auto">{group.records.map(r=><div key={r.id} className="text-xs border-b pb-2"><strong>{r.studentName}</strong> · {r.categoryName} × {r.quantity}<div>{checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible?'Đủ điều kiện duyệt':checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).reason||'Cần xử lý riêng'}</div></div>)}</div>
-            <button disabled={isBulkBusy||eligible.length===0} type="button" className="mt-3 rounded-lg px-3 py-2 bg-teal-700 text-white text-xs font-bold disabled:opacity-50" onClick={()=>{setSelectedRecordIds(eligible.map(r=>r.id));setShowBulkConfirmModal(true);}}>Xem và duyệt {eligible.length} bản ghi đủ điều kiện</button>
-          </details>
-        })}
-      </section>}
+      {/* 2 nút chuyển chế độ gọn trên cùng một thanh tiêu đề */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setModerationSubView('queue')}
+          className={`px-4 py-2 text-xs font-bold rounded-xl transition-colors ${
+            moderationSubView === 'queue' ? 'bg-[#102744] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          }`}
+        >
+          Danh sách chờ duyệt ({allPendingList.length})
+        </button>
+        {isTeacher && (
+          <button
+            type="button"
+            onClick={() => setModerationSubView('batch_group')}
+            className={`px-4 py-2 text-xs font-bold rounded-xl transition-colors ${
+              moderationSubView === 'batch_group' ? 'bg-[#102744] text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            Duyệt gộp theo tổ và tuần ({teamWeekGroups.length})
+          </button>
+        )}
+      </div>
+
+      {moderationSubView === 'batch_group' && isTeacher ? (
+        <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
+          <h3 className="font-bold text-[#102744]">Duyệt gộp theo tổ và tuần</h3>
+          <p className="text-xs text-slate-600">GVCN xem trực tiếp tất cả bản ghi đã gửi. Nhóm này là cách hiển thị gọn, chưa phải phiếu chốt tuần; kiểm tra chống trùng và quyền duyệt từng bản ghi vẫn được giữ nguyên.</p>
+          {teamWeekGroups.length===0?<p className="text-sm">Không có bản ghi chờ xử lý.</p>:teamWeekGroups.map(group=>{
+            const eligible=group.records.filter(r=>checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible);
+            return <details key={group.key} className="border rounded-xl p-3">
+              <summary className="cursor-pointer font-bold text-sm">Tuần {group.weekNumber} – Tổ {group.teamId}: {group.records.length} bản ghi · {eligible.length} đủ điều kiện</summary>
+              <div className="mt-3 space-y-1 max-h-80 overflow-y-auto">{group.records.map(r=><div key={r.id} className="text-xs border-b pb-2"><strong>{r.studentName}</strong> · {r.categoryName} × {r.quantity}<div>{checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).eligible?'Đủ điều kiện duyệt':checkDuplicateAwareEligibility(r,isWkLockedFn,specialVerifiedMap,bonusPointInputs).reason||'Cần xử lý riêng'}</div></div>)}</div>
+              <button disabled={isBulkBusy||eligible.length===0} type="button" className="mt-3 rounded-lg px-3 py-2 bg-teal-700 text-white text-xs font-bold disabled:opacity-50" onClick={()=>{setSelectedRecordIds(eligible.map(r=>r.id));setShowBulkConfirmModal(true);}}>Xem và duyệt {eligible.length} bản ghi đủ điều kiện</button>
+            </details>
+          })}
+        </section>
+      ) : (
       <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+        {isTeacher && safeAutoApproveEligibleList.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-teal-50 border border-teal-200 rounded-2xl mb-3">
+            <div className="text-xs text-teal-900">
+              Có <strong>{safeAutoApproveEligibleList.length}</strong> bản ghi thông thường đủ điều kiện duyệt nhanh (an toàn 2 tầng: tự động loại trừ vi phạm đặc biệt và mục cần xác nhận thủ công).
+            </div>
+            <button
+              type="button"
+              disabled={isBulkBusy}
+              onClick={handleSafeAutoApproveAll}
+              className="px-4 py-2 rounded-xl bg-[#0C9BA6] hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-50 shrink-0"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Duyệt nhanh bản ghi hợp lệ ({safeAutoApproveEligibleList.length})</span>
+            </button>
+          </div>
+        )}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-lg font-bold text-[#102744] flex items-center gap-2">
               <CheckCircle2 className="w-5 h-5 text-[#0C9BA6]" />
-              <span>Kiểm duyệt Thi đua Linh hoạt 360 (6 hàng đợi tách biệt)</span>
+              <span>Kiểm duyệt Thi đua Linh hoạt 360</span>
             </h3>
             <p className="text-xs text-slate-600 mt-0.5">
               Điểm chính thức chỉ cập nhật sau khi GVCN phê duyệt. <strong>Vắng có phép</strong> luôn khóa 0 điểm và cho phép chuyển đổi qua lại với{' '}
@@ -3069,46 +3230,7 @@ export function FlexibleModerationPanel({
             </p>
           </div>
           {/* Bulk Action Bar for all eligible records across queues */}
-          {isTeacher && queue === 'needs_confirmation' && activeList.length > 0 && (
-            <div className="w-full flex flex-wrap items-center justify-between gap-3 p-3.5 bg-orange-50/70 border border-orange-200 rounded-2xl mt-3">
-              <div className="flex items-center gap-3">
-                <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={routineConfirmationEligibleList.length === 0}
-                    checked={
-                      routineConfirmationEligibleList.length > 0 &&
-                      routineConfirmationEligibleList.every((r) => selectedRoutineConfirmationIds.includes(r.id))
-                    }
-                    onChange={(e) => handleToggleSelectAllRoutine(e.target.checked)}
-                    className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 disabled:opacity-30 cursor-pointer"
-                  />
-                  <span>Chọn tất cả lỗi thường có thể xác nhận ({routineConfirmationEligibleList.length})</span>
-                </label>
-                <span className="text-xs text-slate-600">Đã chọn: <strong>{selectedRoutineConfirmationIds.length}</strong> bản ghi</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedRoutineConfirmationIds([])}
-                  className="px-3 py-1.5 rounded-xl bg-slate-200 text-slate-700 hover:bg-slate-300 text-xs font-bold"
-                >
-                  Bỏ chọn tất cả
-                </button>
-                <button
-                  type="button"
-                  disabled={isBulkBusy || selectedRoutineConfirmationIds.length === 0}
-                  onClick={() => setShowRoutineConfirmModal(true)}
-                  className="px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Xác nhận và duyệt vi phạm thường đã chọn ({selectedRoutineConfirmationIds.length})</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {isTeacher && queue !== 'needs_confirmation' && queue !== 'all_approved' && activeList.length > 0 && (
+          {isTeacher && queue !== 'all_approved' && activeList.length > 0 && (
             <div className="w-full flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl mt-3">
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
@@ -3198,7 +3320,7 @@ export function FlexibleModerationPanel({
               const isBusy = busyId === rec.id;
               const eligibility = checkDuplicateAwareEligibility(rec, isWkLockedFn, specialVerifiedMap, bonusPointInputs);
               const routineEligibility = checkDuplicateAwareRoutine(rec, isWkLockedFn);
-              const isChecked = queue === 'needs_confirmation' ? selectedRoutineConfirmationIds.includes(rec.id) : selectedRecordIds.includes(rec.id);
+              const isChecked = selectedRecordIds.includes(rec.id);
 
               const isAbsenceRelated =
                 isExcused ||
@@ -3224,24 +3346,19 @@ export function FlexibleModerationPanel({
                       {isTeacher && queue !== 'all_approved' && (
                         <input
                           type="checkbox"
-                          disabled={queue === 'needs_confirmation' ? !routineEligibility.eligible : !eligibility.eligible}
+                          disabled={!eligibility.eligible}
                           checked={isChecked && !suspectedIds.has(rec.id)}
-                          onChange={(e) => {
-                            if (queue === 'needs_confirmation') {
-                              handleToggleSelectRoutineRecord(rec.id, e.target.checked);
-                            } else {
-                              handleToggleSelectRecord(rec.id, e.target.checked);
-                            }
-                          }}
+                          onChange={(e) => handleToggleSelectRecord(rec.id, e.target.checked)}
                           className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 mt-1 shrink-0 disabled:opacity-30 cursor-pointer"
-                          title={queue === 'needs_confirmation' ? routineEligibility.reason || 'Chọn xác nhận lỗi thường' : eligibility.reason || 'Chọn bản ghi'}
+                          title={eligibility.reason || 'Chọn bản ghi'}
                         />
                       )}
                       <div className="space-y-1.5 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-sm text-[#102744]">{rec.studentName}</span>
+                          {getRecordTypeBadge(rec)}
                           <span className="text-xs text-slate-500">
-                            (Tổ {rec.teamId} • {rec.weekLabel} • {rec.eventDate}
+                            (Tổ {rec.teamId} • Tuần {rec.weekNumber || rec.weekLabel} • {rec.eventDate}
                             {rec.subjectOrPeriod ? ` • ${rec.subjectOrPeriod}` : ''})
                           </span>
                           <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${stMeta.badgeClass}`}>
@@ -3348,6 +3465,93 @@ export function FlexibleModerationPanel({
                         <span>{isExcused ? 'Xác nhận Vắng CP (0đ)' : 'Phê duyệt'}</span>
                       </button>
 
+                      {/* Nút xử lý nhanh 1 chạm */}
+                      <button
+                        type="button"
+                        disabled={isBusy || suspectedIds.has(rec.id)}
+                        onClick={async () => {
+                          setBusyId(rec.id);
+                          try {
+                            await onApproveRecord(rec, 0, 'Chốt nhanh 1 chạm: Vắng có phép (0đ)');
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-900 text-xs font-bold shadow-xs"
+                      >
+                        Vắng CP (0đ)
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy || suspectedIds.has(rec.id)}
+                        onClick={async () => {
+                          const pts = Number(config.commonViolationPoints) || 10;
+                          setBusyId(rec.id);
+                          try {
+                            if (rec.eventType === 'excused_absence' || rec.status === 'needs_confirmation' || rec.status === 'needs_revision') {
+                              await onReclassifyRecord(rec, 'common_violation', `Chốt nhanh 1 chạm: Vắng không phép (-${pts}đ)`);
+                            } else {
+                              await onApproveRecord(rec, pts, `Chốt nhanh 1 chạm: Vắng không phép (-${pts}đ)`);
+                            }
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold shadow-xs"
+                      >
+                        Vắng KP (-{config.commonViolationPoints || 10}đ)
+                      </button>
+
+                      <div className="relative inline-block">
+                        <button
+                          type="button"
+                          disabled={isBusy || suspectedIds.has(rec.id)}
+                          onClick={() => setActiveSpecialPickerId(activeSpecialPickerId === rec.id ? null : rec.id)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-900 text-xs font-bold shadow-xs flex items-center gap-1"
+                        >
+                          <span>VP đặc biệt ▾</span>
+                        </button>
+                        {activeSpecialPickerId === rec.id && (
+                          <div className="absolute left-0 bottom-full mb-1 w-72 bg-white rounded-xl border border-slate-300 shadow-xl p-3 z-30 space-y-2 text-xs">
+                            <div className="font-bold text-[#102744]">Chọn mức Vi phạm đặc biệt:</div>
+                            <div className="space-y-1 max-h-40 overflow-y-auto">
+                              {(config.specialViolations && config.specialViolations.length > 0 ? config.specialViolations : [{ id: 'default_sp', name: 'Vi phạm đặc biệt / Kỷ luật', points: 50 }]).map((sp) => (
+                                <button
+                                  key={sp.id}
+                                  type="button"
+                                  onClick={async () => {
+                                    setActiveSpecialPickerId(null);
+                                    setBusyId(rec.id);
+                                    try {
+                                      await onReclassifyRecord(
+                                        rec,
+                                        'special_violation',
+                                        reasonInputs[rec.id]?.trim() || `Chốt nhanh VP đặc biệt: ${sp.name} (-${sp.points}đ)`
+                                      );
+                                      await onApproveRecord(rec, Number(sp.points) || 50, `Phê duyệt nhanh VP đặc biệt: ${sp.name} (-${sp.points}đ)`);
+                                    } finally {
+                                      setBusyId(null);
+                                    }
+                                  }}
+                                  className="w-full text-left p-2 rounded-lg hover:bg-rose-50 border border-slate-100 flex items-center justify-between"
+                                >
+                                  <span className="font-semibold text-slate-800">{sp.name}</span>
+                                  <span className="font-bold text-rose-700">-{sp.points}đ</span>
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveSpecialPickerId(null)}
+                              className="w-full py-1 text-center text-slate-500 hover:text-slate-800 text-[11px]"
+                            >
+                              Đóng
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
                       {isAbsenceRelated && (
                         <button
                           type="button"
@@ -3423,6 +3627,7 @@ export function FlexibleModerationPanel({
           </div>
         )}
       </div>
+      )}
 
       {/* Nhật ký kiểm duyệt & chuyển đổi */}
       <details className="rounded-2xl bg-white border border-slate-200 p-4 shadow-xs group">

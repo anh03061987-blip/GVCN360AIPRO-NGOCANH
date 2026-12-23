@@ -139,6 +139,8 @@ export function DashboardTab({
   const warnings = showAbc ? stats.earlyWarnings : stats.earlyWarnings.map(w => ({...w, reasons: w.reasons.filter(r=>!r.startsWith('Rèn luyện '))})).filter(w=>w.reasons.length>0);
   const lockedScopeDiffers =
     stats.latestLockedTotal !== null && stats.latestLockedTotal !== stats.totalStudents;
+  const activeStudentsCount = useMemo(() => students.filter((s) => s.enrollmentStatus !== 'left').length, [students]);
+  const leftStudentsCount = useMemo(() => students.filter((s) => s.enrollmentStatus === 'left').length, [students]);
 
   return (
     <div className="space-y-6">
@@ -198,9 +200,9 @@ export function DashboardTab({
             <span>Sĩ số lớp</span>
             <Users className="w-4 h-4 text-teal-600" />
           </div>
-          <div className="text-3xl font-extrabold text-[#102744] mt-2">{stats.totalStudents}</div>
+          <div className="text-3xl font-extrabold text-[#102744] mt-2">{activeStudentsCount}</div>
           <div className="text-xs text-slate-500 mt-1">
-            Đã phân 4 Tổ: <strong className="text-slate-700">{stats.assignedTeamCount} HS</strong>
+            {leftStudentsCount > 0 ? `${leftStudentsCount} đã nghỉ/chuyển đi • ` : ''}Đã phân 4 Tổ: <strong className="text-slate-700">{stats.assignedTeamCount} HS</strong>
             {stats.unassignedTeamCount > 0 && (
               <span className="ml-1.5 text-amber-700 font-bold">
                 • Chưa phân tổ: {stats.unassignedTeamCount}
@@ -589,6 +591,8 @@ export function StudentsTab({
   hideParentPhone = false,
 }: StudentsTabProps) {
   const canGvcnManageRoles = !isRealOfficer && activeRoleId === 'gvcn';
+  const activeStudentsCount = useMemo(() => students.filter((s) => s.enrollmentStatus !== 'left').length, [students]);
+  const leftStudentsCount = useMemo(() => students.filter((s) => s.enrollmentStatus === 'left').length, [students]);
   const [filterRole, setFilterRole] = useState<string>('all');
   const [sortMode, setSortMode] = useState<'excel_stt' | 'name_asc' | 'team_asc' | 'code_asc'>('excel_stt');
   const [studentsViewMode, setStudentsViewMode] = useState<'roster' | 'timeline'>('roster');
@@ -865,7 +869,7 @@ export function StudentsTab({
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
           }`}
         >
-          Danh sách học sinh ({students.length})
+          Danh sách học sinh ({activeStudentsCount} đang học{leftStudentsCount > 0 ? ` • ${leftStudentsCount} đã nghỉ` : ''})
         </button>
         {/* Tạm ẩn nút chuyển tab Biến động sĩ số (Roster Timeline) để tránh nhầm lẫn; giữ nguyên RosterTimelinePanel bên dưới */}
       </div>
@@ -1105,7 +1109,14 @@ export function StudentsTab({
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 font-bold text-slate-900">{st.fullName}</td>
+                      <td className="py-3 px-4 font-bold text-slate-900">
+                        <div>{st.fullName}</div>
+                        {st.enrollmentStatus === 'left' && (
+                          <div className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                            <span>Nghỉ từ {st.leftDate ? formatDobToDmy(st.leftDate) || st.leftDate : ''}</span>
+                          </div>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-slate-600">{st.gender}</td>
                       <td className="py-3 px-4 font-mono text-xs text-slate-600">
                         {formatDobToDmy(st.dob) || '—'}

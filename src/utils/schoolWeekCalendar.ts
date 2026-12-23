@@ -103,3 +103,52 @@ export function calibrateCurrentSchoolWeek(workspaceId: string, targetWeekNumber
   } catch {}
   return newWeek1Str;
 }
+
+export interface SchoolWeekDateRange {
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  label: string; // e.g. "28/09 – 04/10"
+  days: { dateStr: string; shortLabel: string }[];
+}
+
+export function getSchoolWeekDateRange(week: number, workspaceId: string, schoolYear?: string): SchoolWeekDateRange {
+  try {
+    const week1Str = getStoredWeek1Monday(workspaceId, schoolYear);
+    const week1Date = parseDateString(week1Str);
+    const mondayMs = week1Date.getTime() + (week - 1) * 7 * 24 * 60 * 60 * 1000;
+    const monday = new Date(mondayMs);
+    const sunday = new Date(mondayMs + 6 * 24 * 60 * 60 * 1000);
+
+    const startDate = formatDateString(monday);
+    const endDate = formatDateString(sunday);
+
+    const formatDayVi = (d: Date) => {
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      return `${dd}/${mm}`;
+    };
+
+    const label = `${formatDayVi(monday)} – ${formatDayVi(sunday)}`;
+
+    const days: { dateStr: string; shortLabel: string }[] = [];
+    const dayNames = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday.getTime() + i * 24 * 60 * 60 * 1000);
+      const dateStr = formatDateString(d);
+      const shortLabel = `${dayNames[i]} ${formatDayVi(d)}`;
+      days.push({ dateStr, shortLabel });
+    }
+
+    return { startDate, endDate, label, days };
+  } catch {
+    const today = new Date();
+    const startDate = formatDateString(today);
+    const endDate = startDate;
+    return {
+      startDate,
+      endDate,
+      label: 'Tuần hiện tại',
+      days: [{ dateStr: startDate, shortLabel: 'Hôm nay' }],
+    };
+  }
+}
