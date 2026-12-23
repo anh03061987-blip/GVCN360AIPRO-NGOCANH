@@ -6299,7 +6299,7 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
       const approvalId = `APR_${Date.now()}_${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
       let appliedFundDelta = 0;
 
-      await runTransaction(db, async (transaction) => {
+      const approvedTicketData = await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(ticketRef);
         if (!snap.exists()) {
           throw new Error('Phiếu không còn tồn tại trên hệ thống.');
@@ -6381,15 +6381,17 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
                 : Number(freshData.amount || 0);
           }
         }
+
+        return freshData;
       });
 
-      if (decision === 'approved' && ticket.type === 'chi_doan') {
+      if (decision === 'approved' && approvedTicketData && approvedTicketData.type === 'chi_doan') {
         await addDoc(collection(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'youth'), {
           ownerUid: user.uid,
-          title: ticket.category || 'Hoạt động Chi đoàn',
-          date: ticket.date || new Date().toISOString().split('T')[0],
-          participantCount: 0,
-          description: ticket.description || '',
+          title: approvedTicketData.title || approvedTicketData.category || 'Hoạt động Chi đoàn',
+          date: approvedTicketData.date || new Date().toISOString().split('T')[0],
+          participantCount: Number(approvedTicketData.participantCount || 0),
+          description: approvedTicketData.description || '',
           status: 'Sắp diễn ra',
           createdAtMs: Date.now(),
           createdAt: serverTimestamp(),
@@ -7274,9 +7276,11 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
           typeLabel: TICKET_TYPES.chi_doan.label,
           studentId: null,
           studentName: `Chi đoàn ${classConfig.className}`,
-          category: 'Đề xuất phong trào',
+          category: youthForm.title.trim(),
+          title: youthForm.title.trim(),
+          participantCount: Number(youthForm.participantCount || 0),
           date: youthForm.date,
-          description: `${youthForm.title.trim()} (${youthForm.participantCount || 0} ĐVTN) — ${youthForm.description}`,
+          description: youthForm.description.trim(),
           submittedByRole: currentRole.id,
           submittedByTitle: submitterTitle,
           submittedByUid: user.uid,
@@ -7300,18 +7304,19 @@ function getMonitorAttendanceDraftId(date: string, session: string): string {
     }
   };
 
-  const handleToggleYouthStatus = async (activity: YouthActivityRecord) => {
+  const handleToggleYouthStatus = async (activity: YouthActivityRecord, targetStatus?: string) => {
     if (!user) return;
-    if (sessionKind !== 'teacher' || activeRoleId !== 'gvcn') {
-      showToast('Chỉ GVCN mới có quyền cập nhật trực tiếp trạng thái hoạt động Chi đoàn. Bí thư hãy gửi phiếu đề xuất để GVCN duyệt.', 'error');
+    if (activeRoleId !== 'gvcn' && activeRoleId !== 'bi_thu') {
+      showToast('Chỉ GVCN hoặc Bí thư Chi đoàn mới có quyền cập nhật trạng thái hoạt động Chi đoàn.', 'error');
       return;
     }
-    const nextStatus =
+    const nextStatus = targetStatus || (
       activity.status === 'Sắp diễn ra'
         ? 'Đang thực hiện'
         : activity.status === 'Đang thực hiện'
           ? 'Hoàn thành'
-          : 'Đang thực hiện';
+          : 'Sắp diễn ra'
+    );
     try {
       await updateDoc(doc(db, 'users', user.uid, 'workspaces', classWorkspaceId, 'youth', activity.id), {
         status: nextStatus,

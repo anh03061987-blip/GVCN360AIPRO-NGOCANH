@@ -247,7 +247,7 @@ interface PlansAndYouthTabProps {
     }>
   >;
   onAddYouthActivity: (e: React.FormEvent) => void;
-  onToggleYouthStatus: (activity: YouthActivityRecord) => void;
+  onToggleYouthStatus: (activity: YouthActivityRecord, targetStatus?: string) => void;
 }
 
 export function PlansAndYouthTab({
@@ -447,22 +447,23 @@ export function PlansAndYouthTab({
                     </div>
                     {y.description && <p className="text-slate-600">{y.description}</p>}
                   </div>
-                  <button
-                    type="button"
-                    disabled={activeRoleId !== 'gvcn' && activeRoleId !== 'bi_thu'}
-                    onClick={() => onToggleYouthStatus(y)}
-                    title="Bấm để chuyển trạng thái: Sắp diễn ra → Đang thực hiện → Hoàn thành"
-                    className={`px-2.5 py-1 rounded-lg font-bold shrink-0 flex items-center gap-1 transition-all ${
-                      y.status === 'Hoàn thành'
-                        ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                        : y.status === 'Đang thực hiện'
-                          ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-                          : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                    }`}
-                  >
-                    <CheckSquare className="w-3.5 h-3.5" />
-                    <span>{y.status}</span>
-                  </button>
+                   <select
+                     value={y.status || 'Sắp diễn ra'}
+                     disabled={activeRoleId !== 'gvcn' && activeRoleId !== 'bi_thu'}
+                     onChange={(e) => onToggleYouthStatus(y, e.target.value)}
+                     title="Chọn trạng thái hoạt động"
+                     className={`px-2.5 py-1.5 rounded-xl font-bold shrink-0 text-xs border border-slate-300 transition-all cursor-pointer ${
+                       y.status === 'Hoàn thành'
+                         ? 'bg-emerald-100 text-emerald-800'
+                         : y.status === 'Đang thực hiện'
+                           ? 'bg-amber-100 text-amber-800'
+                           : 'bg-rose-50 text-rose-700'
+                     }`}
+                   >
+                     <option value="Sắp diễn ra">Sắp diễn ra</option>
+                     <option value="Đang thực hiện">Đang thực hiện</option>
+                     <option value="Hoàn thành">Hoàn thành</option>
+                   </select>
                 </div>
               ))
             )}

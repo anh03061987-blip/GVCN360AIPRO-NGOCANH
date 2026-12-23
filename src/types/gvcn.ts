@@ -239,6 +239,8 @@ export interface TicketRecord {
   studentId?: string | null;
   studentName: string;
   category: string;
+  title?: string;
+  participantCount?: number;
   emulationGroup?: string;
   criterionId?: string;
   criterionText?: string;
