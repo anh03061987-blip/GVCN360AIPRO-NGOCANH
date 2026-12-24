@@ -3257,10 +3257,10 @@ export default function App() {
         error?: string;
       }>('/api/workspace/reset-test-data', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           workspaceId: classWorkspaceId,
           confirmText,
-        }),
+        },
       });
 
       if (res && res.ok && res.data && res.data.success) {

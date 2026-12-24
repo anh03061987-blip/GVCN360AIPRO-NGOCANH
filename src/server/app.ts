@@ -133,6 +133,7 @@ const ALLOWED_RPC_PATH_PREFIXES = [
   '/api/officer/',
   '/api/flexible/',
   '/api/flexible-emulation/',
+  '/api/workspace/',
 ] as const;
 
 function isAllowedRpcPathname(pathname: string): boolean {
@@ -4348,16 +4349,30 @@ NGUYÊN TẮC BẮT BUỘC:
       try {
         const authUser = req.authUser;
         if (!authUser) {
-          return res.status(401).json({ error: 'Chưa xác thực người dùng.', code: 'UNAUTHENTICATED' });
+          return res.status(401).json({ success: false, error: 'Chưa xác thực người dùng.', code: 'UNAUTHENTICATED' });
         }
 
-        const { workspaceId, confirmText } = req.body || {};
+        let bodyObj = req.body;
+        if (typeof bodyObj === 'string') {
+          try {
+            bodyObj = JSON.parse(bodyObj);
+          } catch {
+            bodyObj = {};
+          }
+        }
+
+        const { workspaceId, confirmText } = bodyObj || {};
         if (!workspaceId || typeof workspaceId !== 'string' || workspaceId.trim() === '') {
-          return res.status(400).json({ error: 'Thiếu mã workspaceId không gian lớp học cần dọn dẹp.', code: 'INVALID_WORKSPACE' });
+          return res.status(400).json({ success: false, error: 'Thiếu mã workspaceId không gian lớp học cần dọn dẹp.', code: 'INVALID_WORKSPACE' });
         }
 
-        if (confirmText !== 'XOA DU LIEU TEST') {
-          return res.status(400).json({ error: 'Chuỗi xác nhận không chính xác. Vui lòng gõ chính xác "XOA DU LIEU TEST".', code: 'INVALID_CONFIRM_TEXT' });
+        const cleanConfirm = String(confirmText || '').trim().toUpperCase();
+        if (cleanConfirm !== 'XOA DU LIEU TEST') {
+          return res.status(400).json({ success: false, error: 'Chuỗi xác nhận không chính xác. Vui lòng gõ chính xác "XOA DU LIEU TEST".', code: 'INVALID_CONFIRM_TEXT' });
+        }
+
+        if (!adminDb) {
+          return res.status(500).json({ success: false, error: 'Firebase Admin SDK (adminDb) chưa sẵn sàng trên máy chủ.', code: 'ADMIN_DB_NOT_INITIALIZED' });
         }
 
         const uid = authUser.uid;
@@ -4381,7 +4396,7 @@ NGUYÊN TẮC BẮT BUỘC:
         }
 
         if (!isOwnerOrValid && !authUser.isAdmin) {
-          return res.status(403).json({ error: 'Bạn không có quyền quản trị hoặc không sở hữu không gian lớp học này.', code: 'FORBIDDEN_WORKSPACE' });
+          return res.status(403).json({ success: false, error: 'Bạn không có quyền quản trị hoặc không sở hữu không gian lớp học này.', code: 'FORBIDDEN_WORKSPACE' });
         }
 
         const whitelistSubcollections = [
@@ -4440,6 +4455,7 @@ NGUYÊN TẮC BẮT BUỘC:
       } catch (error) {
         console.error('Reset test data error:', sanitizeForLog(error));
         return res.status(500).json({
+          success: false,
           error: error instanceof Error ? error.message : 'Lỗi máy chủ khi dọn dẹp dữ liệu thử nghiệm.',
           code: 'RESET_TEST_DATA_FAILED',
         });
