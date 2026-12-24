@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import {
   DEFAULT_FIRESTORE_REST_TIMEOUT_MS,
   DEFAULT_GEMINI_MAX_ATTEMPTS,
@@ -56,6 +57,7 @@ const adminApp = getApps().length
   ? getApp()
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAdminAuth(adminApp);
+const adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId || '(default)');
 
 export interface ApiAppOptions {
   verifyIdToken?: (idToken: string) => Promise<DecodedIdToken>;
@@ -4335,6 +4337,112 @@ NGUYÊN TẮC BẮT BUỘC:
         }
       } finally {
         disconnect.cleanup();
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspace/reset-test-data',
+    requireApprovedTeacher,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const authUser = req.authUser;
+        if (!authUser) {
+          return res.status(401).json({ error: 'Chưa xác thực người dùng.', code: 'UNAUTHENTICATED' });
+        }
+
+        const { workspaceId, confirmText } = req.body || {};
+        if (!workspaceId || typeof workspaceId !== 'string' || workspaceId.trim() === '') {
+          return res.status(400).json({ error: 'Thiếu mã workspaceId không gian lớp học cần dọn dẹp.', code: 'INVALID_WORKSPACE' });
+        }
+
+        if (confirmText !== 'XOA DU LIEU TEST') {
+          return res.status(400).json({ error: 'Chuỗi xác nhận không chính xác. Vui lòng gõ chính xác "XOA DU LIEU TEST".', code: 'INVALID_CONFIRM_TEXT' });
+        }
+
+        const uid = authUser.uid;
+        const cleanWorkspaceId = workspaceId.trim();
+
+        const wsRef = adminDb.collection('users').doc(uid).collection('saved_workspaces').doc(cleanWorkspaceId);
+        const wsSnap = await wsRef.get();
+        const activeConfigRef = adminDb.collection('users').doc(uid).collection('class_configs').doc('active_workspace');
+        const activeConfigSnap = await activeConfigRef.get();
+
+        let isOwnerOrValid = wsSnap.exists;
+        if (!isOwnerOrValid && activeConfigSnap.exists) {
+          const cfgData = activeConfigSnap.data() || {};
+          const safeSchool = normalizeSlugServer(String(cfgData.schoolName || ''), 'school');
+          const safeClass = normalizeSlugServer(String(cfgData.className || ''), 'class');
+          const safeYear = normalizeSlugServer(String(cfgData.schoolYear || ''), 'year');
+          const activeWsKey = `${safeSchool}_${safeClass}_${safeYear}`.slice(0, 120);
+          if (cleanWorkspaceId === activeWsKey || cleanWorkspaceId === String(cfgData.className || '')) {
+            isOwnerOrValid = true;
+          }
+        }
+
+        if (!isOwnerOrValid && !authUser.isAdmin) {
+          return res.status(403).json({ error: 'Bạn không có quyền quản trị hoặc không sở hữu không gian lớp học này.', code: 'FORBIDDEN_WORKSPACE' });
+        }
+
+        const whitelistSubcollections = [
+          'flexible_emulation_records',
+          'flexible_emulation_team_packets',
+          'flexible_emulation_weeks',
+          'flexible_emulation_audit_logs',
+          'emulation_drafts',
+          'emulation_weeks',
+          'emulation_adjustments',
+          'attendance',
+          'monitor_attendance_drafts',
+          'tickets',
+          'audit_logs',
+          'plans',
+          'youth',
+          'labor_schedule_drafts',
+          'labor_hygiene_drafts',
+        ];
+
+        const deletedCounts: Record<string, number> = {};
+        let totalDeleted = 0;
+
+        const wsDocRef = adminDb.collection('users').doc(uid).collection('workspaces').doc(cleanWorkspaceId);
+
+        for (const subCol of whitelistSubcollections) {
+          const subColRef = wsDocRef.collection(subCol);
+          let countForSub = 0;
+
+          while (true) {
+            const snapshot = await subColRef.limit(400).get();
+            if (snapshot.empty) break;
+
+            const batch = adminDb.batch();
+            snapshot.docs.forEach((docSnap) => {
+              batch.delete(docSnap.ref);
+            });
+            await batch.commit();
+
+            countForSub += snapshot.size;
+            totalDeleted += snapshot.size;
+
+            if (snapshot.size < 400) break;
+          }
+
+          deletedCounts[subCol] = countForSub;
+        }
+
+        console.info(`[ResetTestData] User ${uid} cleaned workspace ${cleanWorkspaceId}. Total deleted: ${totalDeleted} docs.`);
+        return res.json({
+          success: true,
+          message: `Đã dọn sạch thành công ${totalDeleted} bản ghi dữ liệu thử nghiệm trong không gian lớp học.`,
+          deletedCounts,
+          totalDeleted,
+        });
+      } catch (error) {
+        console.error('Reset test data error:', sanitizeForLog(error));
+        return res.status(500).json({
+          error: error instanceof Error ? error.message : 'Lỗi máy chủ khi dọn dẹp dữ liệu thử nghiệm.',
+          code: 'RESET_TEST_DATA_FAILED',
+        });
       }
     }
   );

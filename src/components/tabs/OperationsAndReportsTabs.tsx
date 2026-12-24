@@ -2906,6 +2906,7 @@ interface ConfigTabProps {
   historyMenuOpen?: boolean;
   onToggleHistoryMenu?: () => void;
   onOpenEmulationConfig?: () => void;
+  onResetTestData?: (confirmText: string) => Promise<void>;
 }
 
 export function ConfigTab({
@@ -2922,8 +2923,12 @@ export function ConfigTab({
   historyMenuOpen = false,
   onToggleHistoryMenu,
   onOpenEmulationConfig,
+  onResetTestData,
 }: ConfigTabProps) {
   const [backupOpen, setBackupOpen] = React.useState(false);
+  const [resetModalOpen, setResetModalOpen] = React.useState(false);
+  const [resetInput, setResetInput] = React.useState('');
+  const [isResetting, setIsResetting] = React.useState(false);
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
@@ -3057,12 +3062,59 @@ export function ConfigTab({
         </div>
 
         {activeRoleId === 'gvcn' ? (
-          <button
-            type="submit"
-            className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-md transition-all"
-          >
-            Lưu cấu hình lớp học vào Cloud Firestore
-          </button>
+          <div className="space-y-4">
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-md transition-all"
+            >
+              Lưu cấu hình lớp học vào Cloud Firestore
+            </button>
+
+            <div className="bg-rose-50/70 border border-rose-300 rounded-2xl p-5 space-y-4 shadow-xs">
+              <div className="flex items-center gap-2 font-bold text-rose-900 text-base">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+                <span>Dọn sạch dữ liệu thử nghiệm để vận hành chính thức</span>
+              </div>
+              <div className="text-xs text-rose-800 space-y-2 leading-relaxed">
+                <p>
+                  Chức năng này giúp GVCN xóa toàn bộ các bản ghi nháp, dữ liệu kiểm thử trong quá trình thao tác trước đó để bắt đầu vận hành chính thức cho lớp học.
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <div className="bg-white/80 p-3 rounded-xl border border-rose-200 space-y-1">
+                    <div className="font-bold text-rose-900">Sẽ xóa sạch:</div>
+                    <ul className="list-disc list-inside text-rose-700 space-y-0.5">
+                      <li>Thi đua 360 &amp; A/B/C nháp, bảng chốt tuần nháp</li>
+                      <li>Nhật ký kiểm duyệt nháp, phiếu đề xuất chờ duyệt</li>
+                      <li>Sổ quỹ lớp &amp; lịch sử giao dịch thu/chi</li>
+                      <li>Kế hoạch công tác chủ nhiệm &amp; hoạt động Chi đoàn</li>
+                      <li>Lịch trực nhật &amp; sự việc vệ sinh nháp</li>
+                    </ul>
+                  </div>
+                  <div className="bg-white/80 p-3 rounded-xl border border-emerald-200 space-y-1">
+                    <div className="font-bold text-emerald-900">Giữ nguyên 100%:</div>
+                    <ul className="list-disc list-inside text-emerald-700 space-y-0.5">
+                      <li>Danh sách học sinh &amp; tổ (kèm mốc nghỉ 21/11)</li>
+                      <li>Số điện thoại phụ huynh (PII)</li>
+                      <li>Phân quyền 9 vị trí &amp; lịch sử phân quyền</li>
+                      <li>Cấu hình quy chế thi đua 360 / A/B/C</li>
+                      <li>Góc Kỉ niệm lớp &amp; bảng điểm học tập các môn</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetModalOpen(true);
+                  setResetInput('');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Dọn sạch dữ liệu thử nghiệm...</span>
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="text-center text-xs text-amber-700 bg-amber-50 p-3 rounded-xl border border-amber-200">
             Bạn đang ở vai trò {currentRoleTitle}. Chuyển sang vai trò Giáo viên chủ nhiệm để chỉnh sửa cấu hình.
@@ -3120,6 +3172,74 @@ export function ConfigTab({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+
+
+      {resetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-extrabold text-base text-rose-700 flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-rose-600" />
+                <span>Xác nhận dọn sạch dữ liệu thử nghiệm</span>
+              </h3>
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setResetModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Hành động này sẽ xóa vĩnh viễn toàn bộ dữ liệu vận hành nháp (thi đua, kiểm duyệt, sổ quỹ, kế hoạch) của không gian lớp học hiện tại. Không thể khôi phục sau khi xác nhận.
+            </p>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">
+                Vui lòng gõ chính xác dòng chữ <code className="text-rose-600 font-mono font-extrabold">XOA DU LIEU TEST</code> để mở khóa:
+              </label>
+              <input
+                type="text"
+                disabled={isResetting}
+                value={resetInput}
+                onChange={(e) => setResetInput(e.target.value)}
+                placeholder="Gõ: XOA DU LIEU TEST"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs uppercase"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isResetting}
+                onClick={() => setResetModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={isResetting || resetInput.trim() !== 'XOA DU LIEU TEST'}
+                onClick={async () => {
+                  if (onResetTestData) {
+                    setIsResetting(true);
+                    try {
+                      await onResetTestData(resetInput.trim());
+                    } finally {
+                      setIsResetting(false);
+                      setResetModalOpen(false);
+                    }
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                {isResetting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isResetting ? 'Đang dọn dẹp...' : 'Xác nhận xóa dữ liệu test'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -3242,6 +3242,38 @@ export default function App() {
     }
   };
 
+  const handleResetTestData = async (confirmText: string) => {
+    if (!user || activeRoleId !== 'gvcn') {
+      showToast('Chỉ GVCN mới có quyền dọn sạch dữ liệu thử nghiệm.', 'error');
+      return;
+    }
+    try {
+      showToast('Đang tiến hành dọn sạch dữ liệu thử nghiệm trên máy chủ...');
+      const res = await fetchAuthenticatedJson<{
+        success: boolean;
+        message?: string;
+        totalDeleted?: number;
+        deletedCounts?: Record<string, number>;
+        error?: string;
+      }>('/api/workspace/reset-test-data', {
+        method: 'POST',
+        body: JSON.stringify({
+          workspaceId: classWorkspaceId,
+          confirmText,
+        }),
+      });
+
+      if (res && res.ok && res.data && res.data.success) {
+        showToast(res.data.message || `Đã dọn sạch thành công ${res.data.totalDeleted || 0} bản ghi dữ liệu thử nghiệm!`);
+        window.location.reload();
+      } else {
+        showToast(res?.data?.error || res?.error || 'Không thể dọn sạch dữ liệu thử nghiệm.', 'error');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi kết nối khi dọn sạch dữ liệu.', 'error');
+    }
+  };
+
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || activeRoleId !== 'gvcn') {
@@ -10619,6 +10651,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onOpenEmulationConfig={
                 mayOpenHistoryMenu ? () => setActiveTab('flexible_config') : undefined
               }
+              onResetTestData={handleResetTestData}
             />
           )}
           </> : <p className="rounded-xl border bg-white p-4 text-sm text-slate-600">Phân hệ không thuộc phương thức hiện đang hiển thị. Hãy chọn một mục trong menu.</p>}
