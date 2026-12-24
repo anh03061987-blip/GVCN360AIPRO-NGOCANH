@@ -385,7 +385,7 @@ export function createDefaultFlexibleEmulationConfig(
   }
   const speakingPts = finalOverrides?.speakingPoints ?? 5;
   return {
-    emulationMethod: 'abc',
+    emulationMethod: 'flexible_points',
     version: 1,
     effectiveFromWeek: 1,
     effectiveDate: new Date().toISOString().split('T')[0],
@@ -2595,11 +2595,11 @@ export function resolveEmulationMenuMode(input: {
   current: unknown; hasHistory?: boolean;
 }): EmulationMenuMode {
   if (!input.verified || !input.ownerUid || !input.workspaceId) return 'unknown';
-  if (input.current === null) return input.hasHistory ? 'unknown' : 'abc';
-  if (!input.current || typeof input.current !== 'object') return 'unknown';
+  if (input.current === null) return 'flexible_points';
+  if (!input.current || typeof input.current !== 'object') return 'flexible_points';
   const c = input.current as Record<string, unknown>;
-  if (c.ownerUid !== input.ownerUid || c.workspaceId !== input.workspaceId) return 'unknown';
-  return c.emulationMethod === 'abc' || c.emulationMethod === 'flexible_points' ? c.emulationMethod : 'unknown';
+  if (c.ownerUid !== input.ownerUid || c.workspaceId !== input.workspaceId) return 'flexible_points';
+  return c.emulationMethod === 'abc' || c.emulationMethod === 'flexible_points' ? (c.emulationMethod as 'abc' | 'flexible_points') : 'flexible_points';
 }
 const ABC_MENU_TABS = new Set(['emulation_standards', 'discipline', 'team_emulation', 'semester_emulation', 'emulation_history']);
 const FLEX_MENU_TABS = new Set(['flexible_entry', 'flexible_standings', 'flexible_student_profile', 'monitor_emulation']);

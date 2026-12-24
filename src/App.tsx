@@ -291,6 +291,7 @@ import type { FinalLinkCandidate } from './utils/vneduFinalWorkbook';
 
 const EMPTY_CLASS_CONFIG: ClassConfig = {
   teacherName: '',
+  teacherTitle: 'Thầy/Cô',
   subject: '',
   schoolName: '',
   className: '',
@@ -3152,6 +3153,7 @@ export default function App() {
   // ============================================================================
   const upsertSavedWorkspace = async (payload: {
     teacherName: string;
+    teacherTitle?: 'Thầy' | 'Cô' | 'Thầy/Cô';
     subject: string;
     schoolName: string;
     className: string;
@@ -3192,6 +3194,7 @@ export default function App() {
       const existingCfg = await getDoc(configDocRef);
       const nextPayload = {
         teacherName: configForm.teacherName.trim(),
+        teacherTitle: configForm.teacherTitle || 'Thầy/Cô',
         subject: configForm.subject.trim(),
         schoolName: configForm.schoolName.trim(),
         className: configForm.className.trim(),
@@ -9051,7 +9054,6 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
     { id: 'dashboard', label: 'Dashboard điều hành', icon: LayoutDashboard, group: 'Quán xuyến lớp học' },
     { id: 'students', label: 'Hồ sơ học sinh', icon: Users, count: stats.totalStudents, group: 'Quán xuyến lớp học' },
     { id: 'attendance', label: 'Điểm danh hằng ngày', icon: ClipboardCheck, group: 'Quán xuyến lớp học' },
-    { id: 'emulation_standards', label: 'Tiêu chuẩn thi đua A/B/C', icon: ListChecks, group: 'Thi đua & Kiểm duyệt' },
     { id: 'tickets', label: 'Báo cáo và đề xuất', icon: FilePlus2, group: 'Thi đua & Kiểm duyệt' },
     {
       id: 'moderation',
@@ -9356,11 +9358,22 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               <span>{timeGreeting},</span>
               <button
                 type="button"
-                onClick={toggleTeacherHonorific}
+                onClick={() => {
+                  const current = classConfig.teacherTitle || 'Thầy/Cô';
+                  const next = current === 'Thầy' ? 'Cô' : current === 'Cô' ? 'Thầy/Cô' : 'Thầy';
+                  setClassConfig(p => ({ ...p, teacherTitle: next }));
+                  setConfigForm(p => ({ ...p, teacherTitle: next }));
+                  try {
+                    if (user) {
+                      const configDocRef = doc(db, 'users', user.uid, 'class_configs', 'active_workspace');
+                      updateDoc(configDocRef, { teacherTitle: next, updatedAt: serverTimestamp() });
+                    }
+                  } catch {}
+                }}
                 className="px-2 py-0.5 rounded bg-white/25 hover:bg-white/35 text-white text-xs font-bold transition-all shadow-xs"
-                title="Bấm để đổi xưng hô Cô / Thầy"
+                title="Bấm để đổi danh xưng Thầy / Cô / Thầy/Cô"
               >
-                {teacherHonorific}
+                {classConfig.teacherTitle || 'Thầy/Cô'}
               </button>
               <span className="text-teal-100">{shortTeacherName}!</span>
               <span className="text-xs font-normal text-teal-200/85">({classConfig.schoolName} • Lớp {classConfig.className})</span>

@@ -2978,14 +2978,28 @@ export function ConfigTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Giáo viên chủ nhiệm</label>
-            <input
-              type="text"
-              required
-              disabled={activeRoleId !== 'gvcn'}
-              value={configForm.teacherName}
-              onChange={(e) => setConfigForm({ ...configForm, teacherName: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm disabled:bg-slate-100"
-            />
+            <div className="flex gap-2">
+              <select
+                aria-label="Danh xưng GVCN"
+                disabled={activeRoleId !== 'gvcn'}
+                value={configForm.teacherTitle || 'Thầy/Cô'}
+                onChange={(e) => setConfigForm({ ...configForm, teacherTitle: e.target.value as 'Thầy' | 'Cô' | 'Thầy/Cô' })}
+                className="w-28 px-2.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white disabled:bg-slate-100 font-bold"
+              >
+                <option value="Thầy">Thầy</option>
+                <option value="Cô">Cô</option>
+                <option value="Thầy/Cô">Thầy/Cô</option>
+              </select>
+              <input
+                type="text"
+                required
+                disabled={activeRoleId !== 'gvcn'}
+                value={configForm.teacherName}
+                onChange={(e) => setConfigForm({ ...configForm, teacherName: e.target.value })}
+                placeholder="Họ và tên GVCN"
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm disabled:bg-slate-100"
+              />
+            </div>
           </div>
           <div>
             <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Môn giảng dạy (Tùy biến)</label>

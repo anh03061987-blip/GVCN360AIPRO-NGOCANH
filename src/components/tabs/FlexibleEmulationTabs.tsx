@@ -317,52 +317,6 @@ export function FlexibleConfigTab({
           </span>
         </div>
 
-        <div className={`grid grid-cols-1 gap-4 ${config.emulationMethod === 'flexible_points' ? '' : 'md:grid-cols-2'}`}>
-          {config.emulationMethod !== 'flexible_points' && (
-            <button
-              type="button"
-              disabled={!isTeacher || isSaving}
-              onClick={() => setDraft(p => ({...p, emulationMethod: 'abc'}))}
-              className={`text-left p-4 rounded-2xl border-2 transition-all ${
-                draft.emulationMethod === 'abc'
-                  ? 'border-[#102744] bg-slate-50 shadow-xs'
-                  : 'border-slate-200 hover:border-slate-300 bg-white'
-              } disabled:opacity-60`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold text-[#102744]">Phương thức 1: Thi đua xếp loại A, B, C</span>
-                {draft.emulationMethod === 'abc' && (
-                  <span className="px-2 py-0.5 rounded bg-[#102744] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
-                )}
-              </div>
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Giữ nguyên bộ tiêu chuẩn A, B, C truyền thống, bảng chốt tuần A/B/C và tổng hợp học kỳ đang hoạt động ổn định.
-              </p>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={!isTeacher || isSaving}
-            onClick={() => setDraft(p => ({...p, emulationMethod: 'flexible_points'}))}
-            className={`text-left p-4 rounded-2xl border-2 transition-all ${
-              draft.emulationMethod === 'flexible_points'
-                ? 'border-[#0C9BA6] bg-teal-50/50 shadow-xs'
-                : 'border-slate-200 hover:border-teal-300 bg-white'
-            } disabled:opacity-60`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[#0C9BA6]">Phương thức 2: Thi đua tích lũy điểm linh hoạt 360</span>
-              {draft.emulationMethod === 'flexible_points' && (
-                <span className="px-2 py-0.5 rounded bg-[#0C9BA6] text-white text-[11px] font-bold">{draft.emulationMethod === config.emulationMethod ? 'Đang dùng' : 'Chưa lưu'}</span>
-              )}
-            </div>
-            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-              Mỗi học sinh có điểm nền linh hoạt, 4 tổ trưởng ghi nhận nhiều lượt vi phạm/phát biểu/việc tốt, tự động nhận diện{' '}
-              <strong>Vắng có phép = 0 điểm</strong>, kiểm duyệt GVCN và hồ sơ rèn luyện 360 theo thời gian.
-            </p>
-          </button>
-        </div>
       </div>
 
       {draft.emulationMethod !== config.emulationMethod && isTeacher && (

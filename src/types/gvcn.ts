@@ -15,6 +15,7 @@ export interface RoleDefinition {
 
 export interface ClassConfig {
   teacherName: string;
+  teacherTitle?: 'Thầy' | 'Cô' | 'Thầy/Cô';
   subject: string;
   schoolName: string;
   className: string;
