@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
 import {
@@ -52,10 +52,28 @@ const OFFICER_AUTH_DOMAIN = 'officers.gvcn360.app';
 const REQUEST_HARD_BUDGET_MS = 46_000; // Always finish well below Vercel maxDuration: 60s
 const SAFE_DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
-// Initialize Firebase Admin Auth ONLY for cryptographic ID token verification (requires zero IAM / zero service account)
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
+// Initialize Firebase Admin with optional service account JSON or fallback
+let adminApp;
+if (getApps().length > 0) {
+  adminApp = getApp();
+} else {
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (serviceAccountJson && serviceAccountJson.trim()) {
+    try {
+      const serviceAccount = JSON.parse(serviceAccountJson);
+      adminApp = initializeApp({
+        credential: cert(serviceAccount),
+        projectId: serviceAccount.project_id || firebaseConfig.projectId,
+      });
+    } catch (e) {
+      console.error('Failed to parse FIREBASE_SERVICE_ACCOUNT_JSON:', e);
+      adminApp = initializeApp({ projectId: firebaseConfig.projectId });
+    }
+  } else {
+    adminApp = initializeApp({ projectId: firebaseConfig.projectId });
+  }
+}
+
 const adminAuth = getAdminAuth(adminApp);
 const adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId || '(default)');
 
