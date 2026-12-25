@@ -2929,6 +2929,58 @@ export function ConfigTab({
   const [resetModalOpen, setResetModalOpen] = React.useState(false);
   const [resetInput, setResetInput] = React.useState('');
   const [isResetting, setIsResetting] = React.useState(false);
+  const [autoRemoveBg, setAutoRemoveBg] = React.useState(true);
+
+  const processTeacherSignature = async (file: File, removeBg: boolean): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxW = 450;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxW) {
+            h = Math.round((h * maxW) / w);
+            w = maxW;
+          }
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context không khả dụng'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+
+          if (removeBg) {
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const data = imgData.data;
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i], g = data[i+1], b = data[i+2], a = data[i+3];
+              if (a < 10) continue;
+              const brightness = (r + g + b) / 3;
+              const isWhiteOrBright = brightness > 200;
+              const isGridLine = (r > 160 && g > 170 && b > 190) || (Math.abs(r - g) < 25 && Math.abs(g - b) < 25 && brightness > 175);
+              if (isWhiteOrBright || isGridLine) {
+                data[i + 3] = 0;
+              }
+            }
+            ctx.putImageData(imgData, 0, 0);
+          }
+
+          const base64 = canvas.toDataURL('image/png');
+          resolve(base64);
+        };
+        img.onerror = reject;
+        img.src = e.target?.result as string;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  };
+
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
@@ -3063,6 +3115,70 @@ export function ConfigTab({
 
         {activeRoleId === 'gvcn' ? (
           <div className="space-y-4">
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="font-bold text-slate-900 text-sm">Chữ ký GVCN (dùng cho bản in)</div>
+                  <div className="text-xs text-slate-500">Tải ảnh chữ ký để tự động chèn vào góc ký tên GVCN trên các biên bản &amp; lịch trực.</div>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoRemoveBg}
+                    onChange={(e) => setAutoRemoveBg(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 w-4 h-4"
+                  />
+                  <span>Tự động xóa nền giấy &amp; ô ly</span>
+                </label>
+              </div>
+
+              {configForm.teacherSignature ? (
+                <div className="flex items-center gap-4 bg-white p-3 rounded-xl border border-slate-200">
+                  <div className="h-16 px-4 bg-slate-100 rounded-lg border border-dashed border-slate-300 flex items-center justify-center overflow-hidden">
+                    <img src={configForm.teacherSignature} alt="Chữ ký GVCN" className="max-h-14 object-contain" />
+                  </div>
+                  <div className="flex-1 space-y-1">
+                    <div className="text-xs font-bold text-emerald-700 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Đã tải chữ ký số thành công</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">Ảnh đã được tách nền trong suốt và tối ưu dung lượng.</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConfigForm({ ...configForm, teacherSignature: '' })}
+                    className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center gap-1 transition-all"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa chữ ký</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <label className="flex-1 py-3 px-4 rounded-xl border-2 border-dashed border-slate-300 hover:border-teal-500 bg-white hover:bg-teal-50/30 transition-all cursor-pointer flex items-center justify-center gap-2 text-xs font-bold text-slate-700">
+                    <Upload className="w-4 h-4 text-teal-600" />
+                    <span>Chọn file ảnh chữ ký (.png, .jpg)...</span>
+                    <input
+                      type="file"
+                      accept="image/png, image/jpeg"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const base64 = await processTeacherSignature(file, autoRemoveBg);
+                          setConfigForm({ ...configForm, teacherSignature: base64 });
+                        } catch (err) {
+                          alert(err instanceof Error ? err.message : 'Không xử lý được ảnh chữ ký.');
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
             <button
               type="submit"
               className="w-full py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow-md transition-all"

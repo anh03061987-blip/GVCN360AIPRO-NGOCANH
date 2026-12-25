@@ -21,6 +21,7 @@ export interface ClassConfig {
   className: string;
   schoolYear: string;
   fundBalance: number;
+  teacherSignature?: string;
   updatedAt?: unknown;
 }
 

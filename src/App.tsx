@@ -580,6 +580,12 @@ export default function App() {
     return getCurrentSchoolWeek(wsId, classConfig.schoolYear);
   }, [classConfig.schoolName, classConfig.className, classConfig.schoolYear]);
 
+  useEffect(() => {
+    if (currentSchoolWeekNum >= 1 && currentSchoolWeekNum <= 35) {
+      setSelectedEmulationWeek(`Tuần ${currentSchoolWeekNum}`);
+    }
+  }, [currentSchoolWeekNum]);
+
   const todayVietnamStr = useMemo(() => {
     try {
       return new Intl.DateTimeFormat('vi-VN', {
@@ -1105,6 +1111,11 @@ export default function App() {
     content: '',
     status: 'Đang thực hiện',
   });
+  useEffect(() => {
+    if (selectedEmulationWeek) {
+      setPlanForm(prev => ({ ...prev, week: selectedEmulationWeek }));
+    }
+  }, [selectedEmulationWeek]);
   const [youthForm, setYouthForm] = useState({
     title: '',
     date: new Date().toISOString().split('T')[0],
@@ -9745,6 +9756,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onNavigate={setActiveTab}
               addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
               onSubmitTicket={handleCreateLaborScheduleTicket}
+              currentWeekLabel={selectedEmulationWeek}
             />
           )}
 
@@ -9762,6 +9774,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               onNavigate={setActiveTab}
               addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
               onSubmitTicket={handleCreateHygieneTicket}
+              currentWeekLabel={selectedEmulationWeek}
             />
           )}
 
@@ -9801,6 +9814,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               emulationStandards={emulationStandards}
               onNavigate={setActiveTab}
               addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+              currentWeekLabel={selectedEmulationWeek}
             />
           )}
 
@@ -9814,6 +9828,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               emulationStandards={emulationStandards}
               onNavigate={setActiveTab}
               addToast={(msg, type) => setToast({ message: msg, type: type || 'success' })}
+              currentWeekLabel={selectedEmulationWeek}
             />
           )}
 
@@ -10207,6 +10222,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               classConfig={classConfig}
               isTeacher={!isRealOfficer && activeRoleId === 'gvcn'}
               verifiedCloseSources={canonicalReadReady && sessionKind === 'teacher' && teacherAccessState === 'approved' && userRootReady && classConfigLoaded && !needsFirstWorkspaceSetup}
+              currentWeekNumber={parseWeekNumber(selectedEmulationWeek || 1)}
               onLockWeek={handleLockFlexibleWeek}
               onReopenWeek={handleReopenFlexibleWeek}
               onSelectStudentProfile={(st) => {
@@ -10233,6 +10249,7 @@ Ghi chú thêm của GVCN: ${commExtraContext || 'Không có'}.`;
               geminiConnected={geminiKeyStatus.connected}
               onOpenGeminiSetup={() => setShowGeminiKeyModal(true)}
               onToast={showToast}
+              currentWeekNumber={parseWeekNumber(selectedEmulationWeek || 1)}
             />
           )}
 

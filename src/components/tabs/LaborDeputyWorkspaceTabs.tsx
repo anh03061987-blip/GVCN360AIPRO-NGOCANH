@@ -55,6 +55,7 @@ interface LaborDeputyTabProps {
   onNavigate: (tabId: string) => void;
   addToast: (message: string, type?: 'success' | 'error') => void;
   onSubmitTicket?: (ticketData: any) => Promise<boolean> | void;
+  currentWeekLabel?: string;
 }
 
 export function LaborDashboardTab({
@@ -321,6 +322,7 @@ export function LaborScheduleTab({
   onNavigate,
   addToast,
   onSubmitTicket,
+  currentWeekLabel,
 }: LaborDeputyTabProps) {
   const laborDeputyStudentName = useMemo(() => {
     if (membership?.roles?.includes('lop_pho_lao_dong') && membership.studentName && membership.studentName !== 'Phó lao động') {
@@ -336,7 +338,11 @@ export function LaborScheduleTab({
     return 'Người lập lịch';
   }, [students, membership]);
 
-  const [selectedWeek, setSelectedWeek] = useState('Tuần 1');
+  const [selectedWeek, setSelectedWeek] = useState(currentWeekLabel || 'Tuần 1');
+  useEffect(() => {
+    if (currentWeekLabel) setSelectedWeek(currentWeekLabel);
+  }, [currentWeekLabel]);
+  const [includeSignature, setIncludeSignature] = useState(true);
   const [assignmentMode, setAssignmentMode] = useState<'team_only' | 'team_plus_supp' | 'supp_only' | 'flexible'>('flexible');
   const [selectedDutyTeam, setSelectedDutyTeam] = useState<string>(''); // '1' | '2' | '3' | '4' | ''
   const daysList = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
@@ -536,9 +542,12 @@ export function LaborScheduleTab({
         return `<tr><td>${esc(day)}<br>${esc(dayDatesMap[day]?.dateFormatted || '')}</td><td>${esc(session)}</td><td>${esc((regularAssignments[key] || []).join(', ') || '—')}</td><td>${esc(supplemental || '—')}</td><td>${esc(dayNotes[key] || 'Vệ sinh phòng học sạch sẽ')}</td></tr>`;
       });
     }).join('');
+    const gvcnSigBlock = classConfig.teacherSignature && includeSignature
+      ? `<div style="height:62px; display:flex; align-items:center; justify-content:center; margin: 2px 0;"><img src="${classConfig.teacherSignature}" style="max-height:58px; max-width:180px; object-fit:contain; -webkit-print-color-adjust:exact; print-color-adjust:exact;" /></div>`
+      : `<div class="space"></div>`;
     const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Lịch trực nhật ${esc(selectedWeek)}</title><style>
       @page{size:A4 landscape;margin:12mm} *{box-sizing:border-box} body{font-family:"Times New Roman",serif;color:#111;font-size:12pt;margin:0;padding:0} h1,h2,p{text-align:center;margin:5px 0} h1{font-size:14pt} h2{font-size:15pt} table{border-collapse:collapse;width:100%;table-layout:fixed;margin-top:14px} th,td{border:1px solid #9aa7b7;padding:7px;vertical-align:top;overflow-wrap:break-word} th{background:#edf2f7} thead{display:table-header-group} tr{break-inside:avoid} .sign{break-inside:avoid;margin-top:16px} .sign td{width:50%;border:0;text-align:center} .space{height:18mm} .small{font-size:10pt} .status{font-size:10pt;text-align:center} @media print{body{padding:0}}
-      </style></head><body><h1>${esc(classConfig.schoolName)} – LỚP ${esc(classConfig.className)}</h1><p>Năm học ${esc(classConfig.schoolYear)}</p><h2>BẢNG PHÂN CÔNG LỊCH TRỰC NHẬT VÀ VỆ SINH – ${esc(selectedWeek.toUpperCase())}</h2><p>Từ ngày ${esc(formatDutyDate(weekStartDate))} đến ngày ${esc(formatDutyDate(weekEndDate))}</p><p>Hình thức: ${esc(modeLabel)}</p><p>Giáo viên chủ nhiệm: ${esc(classConfig.teacherName)}</p><p class="status">Bản in từ lịch đang xem – đối chiếu trạng thái phê duyệt tại Trung tâm kiểm duyệt.</p><table><colgroup><col style="width:12%"><col style="width:7%"><col style="width:34%"><col style="width:27%"><col style="width:20%"></colgroup><thead><tr><th>Thứ / Ngày</th><th>Buổi</th><th>Học sinh trực thường xuyên</th><th>Học sinh trực bổ sung</th><th>Nhiệm vụ &amp; Ghi chú</th></tr></thead><tbody>${rows}</tbody></table><table class="sign"><tr><td><b>Ý KIẾN GVCN</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(classConfig.teacherName)}</b></td><td><b>PHÓ LAO ĐỘNG</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(laborDeputyStudentName)}</b></td></tr></table><script>window.onload = function() { window.print(); };</script></body></html>`;
+      </style></head><body><h1>${esc(classConfig.schoolName)} – LỚP ${esc(classConfig.className)}</h1><p>Năm học ${esc(classConfig.schoolYear)}</p><h2>BẢNG PHÂN CÔNG LỊCH TRỰC NHẬT VÀ VỆ SINH – ${esc(selectedWeek.toUpperCase())}</h2><p>Từ ngày ${esc(formatDutyDate(weekStartDate))} đến ngày ${esc(formatDutyDate(weekEndDate))}</p><p>Hình thức: ${esc(modeLabel)}</p><p>Giáo viên chủ nhiệm: ${esc(classConfig.teacherName)}</p><p class="status">Bản in từ lịch đang xem – đối chiếu trạng thái phê duyệt tại Trung tâm kiểm duyệt.</p><table><colgroup><col style="width:12%"><col style="width:7%"><col style="width:34%"><col style="width:27%"><col style="width:20%"></colgroup><thead><tr><th>Thứ / Ngày</th><th>Buổi</th><th>Học sinh trực thường xuyên</th><th>Học sinh trực bổ sung</th><th>Nhiệm vụ &amp; Ghi chú</th></tr></thead><tbody>${rows}</tbody></table><table class="sign"><tr><td><b>Ý KIẾN GVCN</b><br><i class="small">(Ký, ghi rõ họ tên)</i>${gvcnSigBlock}<b>${esc(classConfig.teacherName)}</b></td><td><b>PHÓ LAO ĐỘNG</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(laborDeputyStudentName)}</b></td></tr></table><script>window.onload = function() { window.print(); };</script></body></html>`;
 
     const printWindow = window.open('', '_blank');
     if (printWindow) {
@@ -562,9 +571,12 @@ export function LaborScheduleTab({
         return `<tr><td>${esc(day)}<br>${esc(dayDatesMap[day]?.dateFormatted || '')}</td><td>${esc(session)}</td><td>${esc((regularAssignments[key] || []).join(', ') || '—')}</td><td>${esc(supplemental || '—')}</td><td>${esc(dayNotes[key] || 'Vệ sinh phòng học sạch sẽ')}</td></tr>`;
       });
     }).join('');
+    const gvcnSigBlock = classConfig.teacherSignature && includeSignature
+      ? `<div style="height:62px; display:flex; align-items:center; justify-content:center; margin: 2px 0;"><img src="${classConfig.teacherSignature}" style="max-height:58px; max-width:180px; object-fit:contain; -webkit-print-color-adjust:exact; print-color-adjust:exact;" /></div>`
+      : `<div class="space"></div>`;
     const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Lịch trực nhật ${esc(selectedWeek)}</title><style>
       @page{size:A4 landscape;margin:12mm} *{box-sizing:border-box} body{font-family:"Times New Roman",serif;color:#111;font-size:12pt;margin:0} h1,h2,p{text-align:center;margin:5px 0} h1{font-size:14pt} h2{font-size:15pt} table{border-collapse:collapse;width:100%;table-layout:fixed;margin-top:14px} th,td{border:1px solid #9aa7b7;padding:7px;vertical-align:top;overflow-wrap:break-word} th{background:#edf2f7} thead{display:table-header-group} tr{break-inside:avoid} .sign{break-inside:avoid;margin-top:16px} .sign td{width:50%;border:0;text-align:center} .space{height:18mm} .small{font-size:10pt} .status{font-size:10pt;text-align:center} @media screen{body{padding:18px}} @media print{body{padding:0}}
-      </style></head><body><h1>${esc(classConfig.schoolName)} – LỚP ${esc(classConfig.className)}</h1><p>Năm học ${esc(classConfig.schoolYear)}</p><h2>BẢNG PHÂN CÔNG LỊCH TRỰC NHẬT VÀ VỆ SINH – ${esc(selectedWeek.toUpperCase())}</h2><p>Từ ngày ${esc(formatDutyDate(weekStartDate))} đến ngày ${esc(formatDutyDate(weekEndDate))}</p><p>Hình thức: ${esc(modeLabel)}</p><p>Giáo viên chủ nhiệm: ${esc(classConfig.teacherName)}</p><p class="status">Bản in từ lịch đang xem – đối chiếu trạng thái phê duyệt tại Trung tâm kiểm duyệt.</p><table><colgroup><col style="width:12%"><col style="width:7%"><col style="width:34%"><col style="width:27%"><col style="width:20%"></colgroup><thead><tr><th>Thứ / Ngày</th><th>Buổi</th><th>Học sinh trực thường xuyên</th><th>Học sinh trực bổ sung</th><th>Nhiệm vụ &amp; Ghi chú</th></tr></thead><tbody>${rows}</tbody></table><table class="sign"><tr><td><b>Ý KIẾN GVCN</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(classConfig.teacherName)}</b></td><td><b>PHÓ LAO ĐỘNG</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(laborDeputyStudentName)}</b></td></tr></table></body></html>`;
+      </style></head><body><h1>${esc(classConfig.schoolName)} – LỚP ${esc(classConfig.className)}</h1><p>Năm học ${esc(classConfig.schoolYear)}</p><h2>BẢNG PHÂN CÔNG LỊCH TRỰC NHẬT VÀ VỆ SINH – ${esc(selectedWeek.toUpperCase())}</h2><p>Từ ngày ${esc(formatDutyDate(weekStartDate))} đến ngày ${esc(formatDutyDate(weekEndDate))}</p><p>Hình thức: ${esc(modeLabel)}</p><p>Giáo viên chủ nhiệm: ${esc(classConfig.teacherName)}</p><p class="status">Bản in từ lịch đang xem – đối chiếu trạng thái phê duyệt tại Trung tâm kiểm duyệt.</p><table><colgroup><col style="width:12%"><col style="width:7%"><col style="width:34%"><col style="width:27%"><col style="width:20%"></colgroup><thead><tr><th>Thứ / Ngày</th><th>Buổi</th><th>Học sinh trực thường xuyên</th><th>Học sinh trực bổ sung</th><th>Nhiệm vụ &amp; Ghi chú</th></tr></thead><tbody>${rows}</tbody></table><table class="sign"><tr><td><b>Ý KIẾN GVCN</b><br><i class="small">(Ký, ghi rõ họ tên)</i>${gvcnSigBlock}<b>${esc(classConfig.teacherName)}</b></td><td><b>PHÓ LAO ĐỘNG</b><br><i class="small">(Ký, ghi rõ họ tên)</i><div class="space"></div><b>${esc(laborDeputyStudentName)}</b></td></tr></table></body></html>`;
     try {
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -927,6 +939,15 @@ export function LaborScheduleTab({
             <Trash2 className="w-3.5 h-3.5" />
             <span>Xóa nháp</span>
           </button>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 select-none cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeSignature}
+              onChange={(e) => setIncludeSignature(e.target.checked)}
+              className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 w-4 h-4"
+            />
+            <span>Kèm chữ ký GVCN khi in</span>
+          </label>
           <button
             onClick={handlePrintClick}
             className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 text-xs font-bold flex items-center gap-1.5"
@@ -1512,7 +1533,11 @@ export function LaborScheduleTab({
         <div className="flex justify-between pt-8 text-center text-xs">
           <div>
             <div className="font-bold">Ý KIẾN GVCN</div>
-            <div className="h-16"></div>
+            <div className="h-16 flex items-center justify-center">
+              {classConfig.teacherSignature && includeSignature ? (
+                <img src={classConfig.teacherSignature} alt="Chữ ký GVCN" className="max-h-14 object-contain" />
+              ) : null}
+            </div>
             <div className="font-bold">{classConfig.teacherName}</div>
           </div>
           <div>
@@ -1682,9 +1707,12 @@ export function LaborScheduleTab({
 }
 
 export function LaborHygieneTab({
-  classConfig, currentUserUid, tickets, hygieneDrafts, addToast, onSubmitTicket, onNavigate,
+  classConfig, currentUserUid, tickets, hygieneDrafts, addToast, onSubmitTicket, onNavigate, currentWeekLabel,
 }: LaborDeputyTabProps) {
-  const [week, setWeek] = useState('');
+  const [week, setWeek] = useState(currentWeekLabel || 'Tuần 1');
+  useEffect(() => {
+    if (currentWeekLabel) setWeek(currentWeekLabel);
+  }, [currentWeekLabel]);
   const [date, setDate] = useState(() => new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Ho_Chi_Minh'}));
   const [session, setSession] = useState<'sáng'|'chiều'>('sáng');
   const [category, setCategory] = useState('');
@@ -2446,8 +2474,11 @@ export function LaborCollectiveTab({
   );
 }
 
-export function LaborReportTab({classConfig,tickets,onNavigate}: LaborDeputyTabProps) {
-  const [week,setWeek]=useState('Tuần 1');
+export function LaborReportTab({classConfig,tickets,onNavigate,currentWeekLabel}: LaborDeputyTabProps) {
+  const [week,setWeek]=useState(currentWeekLabel || 'Tuần 1');
+  useEffect(() => {
+    if (currentWeekLabel) setWeek(currentWeekLabel);
+  }, [currentWeekLabel]);
   const weekTickets=tickets.filter(t=>t.weekLabel===week && (t.submittedByRole==='lop_pho_lao_dong'||t.type==='lich_truc_nhat'||t.type==='kiem_tra_ve_sinh'));
   const incidents=weekTickets.filter(t=>t.type==='kiem_tra_ve_sinh'&&t.hygieneData?.kind===HYGIENE_INFORMATION_KIND);
   return <div className="bg-white rounded-3xl border p-6 space-y-4">

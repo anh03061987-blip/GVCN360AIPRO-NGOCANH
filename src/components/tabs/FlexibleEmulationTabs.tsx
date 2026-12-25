@@ -3,7 +3,7 @@ import { TermConductRatingPanel } from './TermConductRatingPanel';
 import { groupPendingTeamWeeks } from '../../utils/leanWorkflow';
 import { isSuspectedDuplicate } from '../../utils/flexibleDuplicate';
 import { getSchoolWeekDateRange } from '../../utils/schoolWeekCalendar';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
@@ -3756,6 +3756,7 @@ export interface FlexibleTeamStandingsTabProps {
   classConfig: ClassConfig;
   isTeacher: boolean;
   verifiedCloseSources: boolean;
+  currentWeekNumber?: number;
   onLockWeek: (weekNumber: number, completion: FlexibleWeekCompletion) => Promise<void>;
   onReopenWeek: (weekNumber: number, reason: string) => Promise<void>;
   onSelectStudentProfile?: (student: StudentRecord) => void;
@@ -3772,11 +3773,17 @@ export function FlexibleTeamStandingsTab({
   classConfig,
   isTeacher,
   verifiedCloseSources,
+  currentWeekNumber,
   onLockWeek,
   onReopenWeek,
   onSelectStudentProfile,
 }: FlexibleTeamStandingsTabProps) {
-  const [weekNumber, setWeekNumber] = useState<number>(1);
+  const [weekNumber, setWeekNumber] = useState<number>(currentWeekNumber || 1);
+  useEffect(() => {
+    if (Number.isInteger(currentWeekNumber) && currentWeekNumber! >= 1 && currentWeekNumber! <= 35) {
+      setWeekNumber(currentWeekNumber!);
+    }
+  }, [currentWeekNumber]);
   const [expandedTeamId, setExpandedTeamId] = useState<number | null>(null);
   const [reopenReason, setReopenReason] = useState('');
   const [showReopenBox, setShowReopenBox] = useState(false);
@@ -4288,6 +4295,7 @@ export interface StudentFlexibleConductTabProps {
   geminiConnected: boolean;
   onOpenGeminiSetup?: () => void;
   onToast: (message: string, type?: 'success' | 'error') => void;
+  currentWeekNumber?: number;
 }
 
 export function StudentFlexibleConductTab({
@@ -4306,13 +4314,19 @@ export function StudentFlexibleConductTab({
   geminiConnected,
   onOpenGeminiSetup,
   onToast,
+  currentWeekNumber,
 }: StudentFlexibleConductTabProps) {
   const [conductSubTab, setConductSubTab] = useState<'profile' | 'term_rating'>('profile');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(initialStudentId || students[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<StudentConductTimeFilterMode>('academic_year');
   const [filterDay, setFilterDay] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [filterWeek, setFilterWeek] = useState<number>(1);
+  const [filterWeek, setFilterWeek] = useState<number>(currentWeekNumber || 1);
+  useEffect(() => {
+    if (Number.isInteger(currentWeekNumber) && currentWeekNumber! >= 1 && currentWeekNumber! <= 35) {
+      setFilterWeek(currentWeekNumber!);
+    }
+  }, [currentWeekNumber]);
   const [filterMonth, setFilterMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
