@@ -141,14 +141,17 @@ service cloud.firestore {
 
     function isValidClassConfig(data, userId) {
       return data.keys().hasAll(['ownerUid', 'teacherName', 'subject', 'schoolName', 'className', 'schoolYear', 'fundBalance', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'teacherName', 'subject', 'schoolName', 'className', 'schoolYear', 'fundBalance', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'teacherName', 'teacherTitle', 'subject', 'schoolName', 'className', 'schoolYear', 'fundBalance', 'teacherSignature', 'signatureDataUrl', 'createdAt', 'updatedAt']) &&
         hasValidOwnerAndTimestamps(data, userId) &&
         data.teacherName is string && data.teacherName.size() > 0 && data.teacherName.size() <= 120 &&
+        (!('teacherTitle' in data) || (data.teacherTitle is string && data.teacherTitle.size() <= 30)) &&
         data.subject is string && data.subject.size() > 0 && data.subject.size() <= 100 &&
         data.schoolName is string && data.schoolName.size() > 0 && data.schoolName.size() <= 200 &&
         data.className is string && data.className.size() > 0 && data.className.size() <= 50 &&
         data.schoolYear is string && data.schoolYear.size() > 0 && data.schoolYear.size() <= 50 &&
-        data.fundBalance is number;
+        data.fundBalance is number &&
+        (!('teacherSignature' in data) || (data.teacherSignature is string && data.teacherSignature.size() <= 60000)) &&
+        (!('signatureDataUrl' in data) || (data.signatureDataUrl is string && data.signatureDataUrl.size() <= 60000));
     }
 
     function isValidSavedWorkspace(data, userId) {
@@ -1099,7 +1102,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'subject', 'schoolName', 'className', 'schoolYear', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['teacherName', 'teacherTitle', 'subject', 'schoolName', 'className', 'schoolYear', 'teacherSignature', 'signatureDataUrl', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['fundBalance', 'updatedAt'])
           );
       }
