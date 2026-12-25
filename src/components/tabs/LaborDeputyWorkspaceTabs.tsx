@@ -1616,6 +1616,15 @@ export function LaborScheduleTab({
                 <h3 className="text-xl font-extrabold text-slate-900">Xem trước bản in Lịch trực nhật — {selectedWeek.toUpperCase()}</h3>
               </div>
               <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 px-3 py-2 rounded-xl border border-slate-200 select-none cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSignature}
+                    onChange={(e) => setIncludeSignature(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 w-4 h-4"
+                  />
+                  <span>Kèm chữ ký GVCN</span>
+                </label>
                 <button onClick={handleDirectPrint} className="px-4 py-2 rounded-xl bg-[#0C9BA6] text-white hover:bg-teal-700 text-xs font-bold flex items-center gap-1.5 shadow-sm">
                   <Printer className="w-4 h-4" />
                   <span>In / Lưu PDF</span>
@@ -1689,7 +1698,11 @@ export function LaborScheduleTab({
               <div className="flex justify-between pt-8 text-center text-xs">
                 <div>
                   <div className="font-bold">Ý KIẾN GVCN</div>
-                  <div className="h-16"></div>
+                  <div className="h-16 flex items-center justify-center my-1">
+                    {classConfig.teacherSignature && includeSignature ? (
+                      <img src={classConfig.teacherSignature} alt="Chữ ký GVCN" className="h-14 sm:h-16 max-w-[200px] object-contain border-0" />
+                    ) : null}
+                  </div>
                   <div className="font-bold">{classConfig.teacherName}</div>
                 </div>
                 <div>

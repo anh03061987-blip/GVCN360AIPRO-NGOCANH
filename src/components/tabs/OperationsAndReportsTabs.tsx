@@ -2954,24 +2954,76 @@ export function ConfigTab({
           }
           ctx.drawImage(img, 0, 0, w, h);
 
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const data = imgData.data;
+
           if (removeBg) {
-            const imgData = ctx.getImageData(0, 0, w, h);
-            const data = imgData.data;
+            const lumas: number[] = [];
             for (let i = 0; i < data.length; i += 4) {
               const r = data[i], g = data[i+1], b = data[i+2], a = data[i+3];
               if (a < 10) continue;
-              const brightness = (r + g + b) / 3;
-              const isWhiteOrBright = brightness > 200;
-              const isGridLine = (r > 160 && g > 170 && b > 190) || (Math.abs(r - g) < 25 && Math.abs(g - b) < 25 && brightness > 175);
-              if (isWhiteOrBright || isGridLine) {
-                data[i + 3] = 0;
+              const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+              lumas.push(luma);
+            }
+            lumas.sort((x, y) => x - y);
+            const paperLuma = lumas.length > 0 ? lumas[Math.floor(lumas.length * 0.7)] : 230;
+
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i], g = data[i+1], b = data[i+2], a = data[i+3];
+              if (a < 10) continue;
+              const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+              const isBlueInk = (b - r > 12 && luma < paperLuma - 18);
+              const isDarkInk = (luma < paperLuma - 55);
+
+              if (isBlueInk || isDarkInk) {
+                const darkness = Math.min(1, Math.max(0.35, (paperLuma - luma) / 90));
+                data[i] = 18;
+                data[i+1] = 45;
+                data[i+2] = 118;
+                data[i+3] = Math.round(255 * Math.min(1, darkness * 1.3));
+              } else {
+                data[i+3] = 0;
               }
             }
             ctx.putImageData(imgData, 0, 0);
           }
 
-          const base64 = canvas.toDataURL('image/png');
-          resolve(base64);
+          const currentData = ctx.getImageData(0, 0, w, h).data;
+          let minX = w, minY = h, maxX = 0, maxY = 0;
+          let found = false;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const alpha = currentData[(y * w + x) * 4 + 3];
+              if (alpha > 10) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                found = true;
+              }
+            }
+          }
+
+          if (found) {
+            const padding = 12;
+            const cropX = Math.max(0, minX - padding);
+            const cropY = Math.max(0, minY - padding);
+            const cropW = Math.min(w - cropX, (maxX - minX) + padding * 2);
+            const cropH = Math.min(h - cropY, (maxY - minY) + padding * 2);
+
+            const croppedCanvas = document.createElement('canvas');
+            croppedCanvas.width = cropW;
+            croppedCanvas.height = cropH;
+            const cropCtx = croppedCanvas.getContext('2d');
+            if (cropCtx) {
+              cropCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+              resolve(croppedCanvas.toDataURL('image/png'));
+              return;
+            }
+          }
+
+          resolve(canvas.toDataURL('image/png'));
         };
         img.onerror = reject;
         img.src = e.target?.result as string;

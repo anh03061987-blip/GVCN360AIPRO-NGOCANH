@@ -3210,6 +3210,7 @@ export default function App() {
         schoolName: configForm.schoolName.trim(),
         className: configForm.className.trim(),
         schoolYear: configForm.schoolYear.trim(),
+        teacherSignature: configForm.teacherSignature || '',
       };
       if (existingCfg.exists()) {
         await updateDoc(configDocRef, {
@@ -3225,6 +3226,7 @@ export default function App() {
           updatedAt: serverTimestamp(),
         });
       }
+      setClassConfig(prev => ({ ...prev, ...nextPayload }));
       await upsertSavedWorkspace(nextPayload);
       showToast('Đã lưu cấu hình lớp học & năm học vào Cloud Firestore!');
     } catch (err) {
